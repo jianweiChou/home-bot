@@ -91,6 +91,18 @@ def _speaker(config):
                    + f" · 唤醒词 {'、'.join(server.wake_words)}")
 
 
+def _xmark(config):
+    from core.gateway.agents import xmark_agent
+
+    cfg = xmark_agent.effective_config(config)
+    if not cfg["enabled"]:
+        return _module("xMark 物品管家", "AI（xMark）", "off", "没开")
+    if not cfg["webhook_url"]:
+        return _module("xMark 物品管家", "AI（xMark）", "bad", "没填服务地址（可在设备页「xMark 物品管家」填写）")
+    device = cfg["device_name"] or "客厅音箱"
+    return _module("xMark 物品管家", "AI（xMark）", "ok", f"设备名 {device} · 超时 {cfg['timeout_seconds']:g} 秒")
+
+
 def _selected(config, kind, label):
     name = (config.get("selected_module") or {}).get(kind) or ""
     if not name:
@@ -100,15 +112,37 @@ def _selected(config, kind, label):
     return _module(name, label, "ok", f"类型 {settings.get('type') or name}" + (f" · 声音 {voice}" if voice else ""))
 
 
+def _dynamic_agents(config):
+    from core import gateway
+    from core.gateway.agents.webhook_agent import WebhookAgent
+
+    gateway.sync_dynamic_agents()
+    result = []
+    for agent_id, agent in gateway.AGENTS.items():
+        if agent_id in ("grok_bot", "xmark") or not isinstance(agent, WebhookAgent):
+            continue
+        cfg = agent.resolve_config(config)
+        title = cfg["title"] or agent_id
+        if not cfg["enabled"]:
+            result.append(_module(title, f"智能体（{agent_id}）", "off", "没开"))
+        elif not cfg["webhook_url"]:
+            result.append(_module(title, f"智能体（{agent_id}）", "bad", "没填服务地址（可在「智能体」页配置）"))
+        else:
+            device = cfg["device_name"] or "客厅音箱"
+            result.append(_module(title, f"智能体（{agent_id}）", "ok", f"设备名 {device} · 超时 {cfg['timeout_seconds']:g} 秒"))
+    return result
+
+
 def collect(config, now=None) -> list:
     """All modules, checked now (blocking: a few local HTTP and file checks)."""
     now = time.time() if now is None else now
     result = []
-    for check in (_music, lambda c: _grok(c, now), _speaker):
+    for check in (_music, lambda c: _grok(c, now), _xmark, _speaker):
         try:
             result.append(check(config))
         except Exception as e:  # a broken check must not break the page
             result.append(_module("（检查出错）", "", "bad", f"{type(e).__name__}"))
+    result.extend(_dynamic_agents(config))
     result.append(_selected(config, "ASR", "语音识别"))
     result.append(_selected(config, "TTS", "语音合成"))
     return result

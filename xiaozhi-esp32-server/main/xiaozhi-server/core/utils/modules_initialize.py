@@ -100,8 +100,14 @@ def initialize_modules(
 
 
 def initialize_tts(config):
+    from core.gateway import settings
+
     select_tts_module = config["selected_module"]["TTS"]
     tts_config = config["TTS"][select_tts_module].copy()
+    override_voice = str(settings.get("tts_voice") or "").strip()
+    if override_voice:
+        tts_config["voice"] = override_voice
+        tts_config.pop("private_voice", None)
     tts_config.setdefault("tts_timeout", config.get("tts_timeout", 15))
     tts_type = (
         select_tts_module

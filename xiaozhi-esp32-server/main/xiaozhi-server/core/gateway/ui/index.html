@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>xHub 语音网关</title>
+<link rel="stylesheet" href="/gateway/ui/styles.css">
+</head>
+<body>
+<div class="app">
+  <aside>
+    <div class="brand"><i>x</i>xHub</div>
+    <nav id="nav"></nav>
+    <div class="side-foot">
+      <div id="foot-online"><span class="dot off"></span>正在连接后端…</div>
+      <div id="foot-up" style="margin-top:4px;opacity:.7"></div>
+    </div>
+  </aside>
+
+  <main>
+    <div class="banner" id="banner" hidden>连不上后端，页面上是最后一次拿到的数据。后端重启后会自动恢复。</div>
+    <div class="mobile-nav" id="mnav"></div>
+    <div class="card" id="login" hidden></div>
+
+    <section data-page="overview">
+      <h1>总览</h1>
+      <p class="lead">哪几块板子在线、现在在做什么、各智能体与语音链路运行状态。每 3 秒刷新。</p>
+      <div class="stats">
+        <div class="card stat"><div class="n" id="s-online">—</div><div class="sub">板子在线</div></div>
+        <div class="card stat"><div class="n" id="s-total">—</div><div class="sub">后端启动以来说的话</div></div>
+        <div class="card stat"><div class="n" id="s-local">—</div><div class="sub">本机就处理完（不经过 AI）</div></div>
+        <div class="card stat"><div class="n" id="s-last">—</div><div class="sub">上一句多久出声</div></div>
+      </div>
+      <h2>板子</h2>
+      <div class="grid" id="boards"></div>
+      <h2>模块 <small>绿色能用，黄色开着但现在没在运行，红色要处理，灰色没开</small></h2>
+      <div class="grid" id="modules"></div>
+    </section>
+
+    <section data-page="devices" hidden>
+      <h1>设备</h1>
+      <p class="lead">板子醒着时自己报上来的信息，以及音箱刷机、Client 安装与本机点歌控制。设备配置独立于智能体管理。</p>
+      <div class="devices">
+        <div class="card" id="music"></div>
+        <div class="devices" id="devices"></div>
+      </div>
+    </section>
+
+    <section data-page="agents" hidden>
+      <h1>智能体</h1>
+      <p class="lead">统一管理 N 个接入智能体、默认路由、专属呼名与连通性测试，保存后立即热生效。</p>
+      <div class="devices" id="agents"></div>
+      <div id="flow" style="margin-top:24px"></div>
+    </section>
+
+    <section data-page="models" hidden>
+      <h1>模型管理</h1>
+      <p class="lead">统一纳管所有 OpenAI 兼容大模型，供飞轮巡检等模块下拉选用（API Key 仅后端保存，页面不回显）。</p>
+      <div class="devices" id="models"></div>
+    </section>
+
+    <section data-page="conversations" hidden>
+      <h1>对话与任务</h1>
+      <p class="lead">按智能体隔离或全局流水查看持久化对话、自动异常标签、人工 👍/👎 标记与一键导出。</p>
+      <div class="chips" id="conv-toolbar" style="align-items:center"></div>
+      <div class="chips" id="chips"></div>
+      <div class="tablewrap"><table>
+        <thead><tr><th>时间</th><th>设备</th><th>对话内容与回复</th><th>归属 / 标签</th><th>耗时 / 遥测</th><th>反馈</th></tr></thead>
+        <tbody id="log"></tbody>
+      </table></div>
+      <h2 style="margin-top:28px">转交任务（异步）</h2>
+      <div id="tasks"></div>
+    </section>
+
+    <section data-page="flywheel" hidden>
+      <h1>飞轮与规则</h1>
+      <p class="lead">数据飞轮规则、异常趋势与 AI 巡检优化记录（OpenSpec Stage 2 &amp; Stage 3 接入中）。</p>
+      <div id="flywheel"></div>
+    </section>
+  </main>
+</div>
+<div id="toast" hidden></div>
+<input type="file" id="fw-file" accept=".bin" hidden>
+<script type="module" src="/gateway/ui/app.js"></script>
+</body>
+</html>

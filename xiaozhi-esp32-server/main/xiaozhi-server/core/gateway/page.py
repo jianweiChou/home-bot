@@ -13,7 +13,16 @@ from aiohttp import web
 from core.gateway import control, firmware, flow, modules, status, tasks, wake_assets
 from core.gateway.xiaoai import control as speaker_control, flash_job as speaker_flash, setup as speaker_setup
 
-PAGE = Path(__file__).with_name("page.html")
+UI_DIR = Path(__file__).with_name("ui")
+PAGE = UI_DIR / "index.html"
+FALLBACK_PAGE = Path(__file__).with_name("page.html")
+MIME_TYPES = {
+    ".html": "text/html",
+    ".css": "text/css",
+    ".js": "application/javascript",
+    ".json": "application/json",
+    ".svg": "image/svg+xml",
+}
 NO_STORE = {"Cache-Control": "no-store"}
 LOCAL = {"127.0.0.1", "::1"}
 MAX_ASSETS = 8 * 1024 * 1024  # the assets partition
@@ -36,7 +45,60 @@ class GatewayPageHandler:
         self.config = config
 
     async def handle_page(self, request):
-        return web.Response(text=PAGE.read_text(encoding="utf-8"), content_type="text/html", headers=NO_STORE)
+        target = PAGE if PAGE.is_file() else FALLBACK_PAGE
+        return web.Response(text=target.read_text(encoding="utf-8"), content_type="text/html", headers=NO_STORE)
+
+    async def handle_ui(self, request):
+        rel = request.match_info.get("path", "").lstrip("/")
+        if not rel or ".." in Path(rel).parts:
+            raise web.HTTPNotFound()
+        target = (UI_DIR / rel).resolve()
+        if not target.is_file() or UI_DIR.resolve() not in target.parents:
+            raise web.HTTPNotFound()
+        ctype = MIME_TYPES.get(target.suffix.lower(), "application/octet-stream")
+        return web.Response(text=target.read_text(encoding="utf-8"), content_type=ctype, headers=NO_STORE)
+
+    async def handle_flywheel(self, request):
+        from core.gateway.flywheel import inspector, metrics, rules
+
+        q = request.query
+        agent = q.get("agent", "all") or "all"
+        days = int(q.get("days") or 14)
+        granularity = q.get("granularity", "turn") or "turn"
+        data = await asyncio.to_thread(lambda: {
+            "rules": rules.get_public_rules(),
+            "metrics": metrics.compute_metrics(agent=agent, days=days, granularity=granularity),
+            "optimizations": inspector.list_optimizations(agent=agent, limit=30),
+        })
+        return web.json_response(data, headers=NO_STORE)
+
+    async def handle_conversations(self, request):
+        from core.gateway import conversations
+
+        q = request.query
+        res = await asyncio.to_thread(
+            conversations.query,
+            agent=q.get("agent", ""),
+            tag=q.get("tag", ""),
+            limit=int(q.get("limit") or 100),
+            offset=int(q.get("offset") or 0),
+        )
+        return web.json_response(res, headers=NO_STORE)
+
+    async def handle_conversations_export(self, request):
+        from core.gateway import conversations
+
+        q = request.query
+        fmt = q.get("format", "jsonl")
+        content, ctype, filename = await asyncio.to_thread(
+            conversations.export_text,
+            agent=q.get("agent", ""),
+            tag=q.get("tag", ""),
+            fmt=fmt,
+            limit=int(q.get("limit") or 200),
+        )
+        headers = {**NO_STORE, "Content-Disposition": f'attachment; filename="{filename}"'}
+        return web.Response(text=content, content_type=ctype.split(";")[0], charset="utf-8", headers=headers)
 
     async def handle_status(self, request):
         music = await asyncio.to_thread(control.music_status)
@@ -82,6 +144,19 @@ class GatewayPageHandler:
             if action == "firmware_delete":
                 await asyncio.to_thread(firmware.delete, str(body.get("value") or ""))
                 return web.json_response({"message": "删掉了。"})
+            if action == "delete_board":
+                return web.json_response(control.delete_board(body.get("device")))
+            if action == "conversation_feedback":
+                return web.json_response(control.conversation_feedback(body.get("value")))
+            if action in ("flywheel_save_rules", "flywheel_run_inspect", "flywheel_apply_opt",
+                          "flywheel_dismiss_opt", "flywheel_rollback_opt"):
+                return web.json_response(await asyncio.to_thread(
+                    control.flywheel_action, self.config, action, body.get("value")
+                ))
+            if action in ("set_model", "delete_model", "test_model"):
+                return web.json_response(await asyncio.to_thread(
+                    control.model_action, self.config, action, body.get("value")
+                ))
             if action == "firmware_now":
                 name = str(body.get("value") or "")
                 if firmware.path_of(name) is None:

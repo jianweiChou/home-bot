@@ -1,0 +1,21 @@
+schema: spec-driven
+
+context: |
+  Language: zh-CN
+  All artifacts must be written in zh-CN.
+  Keep OpenSpec structural headings and SHALL/MUST keywords in English.
+
+  Project: home-bot（家庭语音交互总线 + 多智能体网关）
+  Positioning:
+  - 硬件接入与本地低延迟语音流水线（小米音箱 Pro / ESP32 + SileroVAD + SherpaXASR + EdgeTTS）
+  - 保留音箱原生能力，同时路由并托管 N 个可插拔智能体（xMark、Grok Bot、通用 Webhook/SSE 智能体等）
+  - 网关控制面提供设备运维、智能体管理、对话隔离持久化与可视化 AI 数据飞轮
+
+  Tech Stack:
+  - Backend: Python 3.10 (aiohttp + websockets + sherpa_onnx + httpx), 原生运行于 Apple Silicon Mac mini
+  - Gateway UI: 原生 HTML + CSS + ES Modules（零前端构建依赖，由 aiohttp 直接托管）
+  - Storage: 本地 JSON / JSONL 文件（data/gateway_settings.json, data/conversations/, data/flywheel/）
+
+  Reference Docs:
+  - docs/GUIDE.md
+  - ../HANDOVER_CONTEXT.md

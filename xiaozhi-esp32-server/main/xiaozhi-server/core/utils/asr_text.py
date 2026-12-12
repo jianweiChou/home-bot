@@ -79,8 +79,19 @@ def tidy(text: str) -> str:
 
 
 def corrections_of(config: dict) -> dict:
+    from core.gateway import settings
+
     value = (config or {}).get("asr_corrections")
-    return DEFAULT_CORRECTIONS if value is None else (value or {})
+    base = dict(DEFAULT_CORRECTIONS if value is None else (value or {}))
+    extra = settings.get("asr_corrections")
+    if isinstance(extra, dict):
+        for target, aliases in extra.items():
+            merged = list(base.get(target) or [])
+            for a in _aliases(aliases):
+                if a not in merged:
+                    merged.append(a)
+            base[target] = merged
+    return base
 
 
 def apply_corrections(text: str, corrections: dict) -> str:
@@ -93,11 +104,15 @@ def apply_corrections(text: str, corrections: dict) -> str:
 
 
 def hotwords_of(config: dict) -> list:
+    from core import gateway
+    from core.gateway import settings
+
     value = (config or {}).get("asr_hotwords")
     words = DEFAULT_HOTWORDS[:] if value is None else _aliases(value)
+    extra = settings.get("asr_hotwords")
+    if isinstance(extra, list):
+        words += _aliases(extra)
     # 开着的技能自己提供热词（点歌：歌手、歌名和指令，见 core/gateway/skills/music）
-    from core import gateway
-
     words += _aliases(gateway.hotwords(config or {}))
     return list(dict.fromkeys(words))
 

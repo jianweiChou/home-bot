@@ -75,6 +75,84 @@ def _value(action, value):
     return value
 
 
+def conversation_feedback(value) -> dict:
+    from core.gateway import conversations
+
+    if not isinstance(value, dict):
+        raise ControlError("请求格式不对")
+    conv_id = str(value.get("id") or "").strip()
+    rating = str(value.get("rating") or "").strip().lower()
+    note = str(value.get("note") or "").strip()
+    if not conv_id:
+        raise ControlError("缺少对话 ID")
+    try:
+        updated = conversations.set_feedback(conv_id, rating, note)
+    except ValueError:
+        raise ControlError("反馈只能是 up、down 或空") from None
+    if updated is None:
+        raise ControlError("没有找到这条对话记录")
+    label = {"up": "已标记为好评", "down": "已标记为待优化", "": "已取消标记"}[rating]
+    return {"message": label, "item": updated}
+
+
+def model_action(config, action: str, value) -> dict:
+    from core.gateway import models_store
+
+    try:
+        if action == "set_model":
+            _, msg = models_store.save_model(config, value)
+            return {"message": msg}
+        if action == "delete_model":
+            return {"message": models_store.delete_model(config, value)}
+        if action == "test_model":
+            return models_store.test_model(config, value)
+    except models_store.ModelError as e:
+        raise ControlError(str(e)) from None
+    raise ControlError(f"未知的模型操作 {action}")
+
+
+def flywheel_action(config, action: str, value) -> dict:
+    from core.gateway.flywheel import inspector, rules
+
+    try:
+        if action == "flywheel_save_rules":
+            saved = rules.save_rules(value)
+            return {"message": "飞轮规则已保存并生效。", "rules": saved}
+        if action == "flywheel_run_inspect":
+            agent = str((value or {}).get("agent") if isinstance(value, dict) else value or "all").strip() or "all"
+            opt = inspector.run_inspection(config, agent=agent, trigger="manual")
+            return {"message": opt["summary"], "optimization": opt}
+        opt_id = str((value or {}).get("id") if isinstance(value, dict) else value or "").strip()
+        if not opt_id:
+            raise ControlError("缺少优化记录 ID")
+        if action == "flywheel_apply_opt":
+            opt = inspector.apply_optimization(opt_id)
+            return {"message": "已应用优化并保存回滚快照。", "optimization": opt}
+        if action == "flywheel_dismiss_opt":
+            opt = inspector.dismiss_optimization(opt_id)
+            return {"message": "已忽略该建议。", "optimization": opt}
+        if action == "flywheel_rollback_opt":
+            opt = inspector.rollback_optimization(opt_id)
+            return {"message": "已回滚到优化前的配置快照。", "optimization": opt}
+    except (rules.RuleError, inspector.InspectorError) as e:
+        raise ControlError(str(e)) from None
+    raise ControlError(f"未知的飞轮操作 {action}")
+
+
+def delete_board(device_id: str) -> dict:
+    needle = str(device_id or "").strip().lower()
+    matches = [k for k in list(status._boards) if needle and (k.lower() == needle or k.lower().endswith(needle))]
+    if not matches:
+        raise ControlError("没有找到这条设备记录")
+    if len(matches) > 1:
+        raise ControlError("有好几台设备末尾相同，无法按简称删除")
+    target = matches[0]
+    if status.is_board_online(target):
+        raise ControlError("设备当前在线，不能删除记录")
+    status.remove_board(target)
+    return {"message": "已移除设备记录。"}
+
+
 async def board_action(conn, action, value=None) -> dict:
     tool, argument = BOARD_ACTIONS[action]
     value = _value(action, value)
@@ -176,12 +254,309 @@ def music_status() -> dict:
 
 
 # G8b step 5: wake words and call names set on this page (core/gateway/settings.py), in effect at once
-SETTING_ACTIONS = {"set_speaker_wake_words", "set_call_names", "set_auto_firmware", "check_releases"}
+SETTING_ACTIONS = {
+    "set_speaker_wake_words", "set_call_names", "set_auto_firmware", "check_releases",
+    "set_xmark", "set_agent", "delete_agent", "set_default_agent", "test_agent",
+    "set_tts_voice", "preview_tts_voice",
+}
+
+VOICE_PRESETS = [
+    {"id": "zh-CN-XiaoxiaoNeural", "label": "晓晓（温柔女声 · 默认）"},
+    {"id": "zh-CN-XiaoyiNeural", "label": "晓伊（活泼女声）"},
+    {"id": "zh-CN-YunxiNeural", "label": "云希（阳光男声）"},
+    {"id": "zh-CN-YunjianNeural", "label": "云健（沉稳男声）"},
+    {"id": "zh-CN-YunyangNeural", "label": "云扬（专业男声）"},
+    {"id": "zh-CN-YunxiaNeural", "label": "云夏（少年童声）"},
+    {"id": "zh-CN-liaoning-XiaobeiNeural", "label": "晓北（东北话）"},
+    {"id": "zh-CN-shaanxi-XiaoniNeural", "label": "晓妮（陕西话）"},
+]
+
+
+def _current_tts_voice(config) -> str:
+    from core.gateway import settings
+
+    saved = str(settings.get("tts_voice") or "").strip()
+    if saved:
+        return saved
+    sel = ((config or {}).get("selected_module") or {}).get("TTS") or ""
+    tts_cfg = ((config or {}).get("TTS") or {}).get(sel) or {}
+    return str(tts_cfg.get("private_voice") or tts_cfg.get("voice") or "zh-CN-XiaoxiaoNeural").strip()
+
+
+def _set_tts_voice(config, value) -> str:
+    from core.gateway import modules, settings
+    from core.gateway.xiaoai import control as speaker_control, prompts
+
+    voice = str((value or {}).get("voice") if isinstance(value, dict) else value or "").strip()
+    if not voice or len(voice) > 80 or any(c.isspace() for c in voice):
+        raise ControlError("语音包 ID 格式不对（不能含空格）")
+    settings.put("tts_voice", voice)
+
+    sel = ((config or {}).get("selected_module") or {}).get("TTS") or ""
+    if sel and isinstance((config or {}).get("TTS"), dict) and isinstance(config["TTS"].get(sel), dict):
+        config["TTS"][sel]["voice"] = voice
+        config["TTS"][sel].pop("private_voice", None)
+
+    for conn in list(status._conns.values()):
+        if getattr(conn, "tts", None) is not None:
+            conn.tts.voice = voice
+    for _link, dev in list(speaker_control.speakers.values()):
+        ws_conn = getattr(dev, "conn", None) if dev else None
+        if ws_conn and getattr(ws_conn, "tts", None) is not None:
+            ws_conn.tts.voice = voice
+
+    prompts._cache.clear()
+    modules._cache["at"] = 0.0
+    label = next((v["label"] for v in VOICE_PRESETS if v["id"] == voice), voice)
+    return f"语音包已切换为：{label}（立即生效）。"
+
+
+async def _preview_tts_voice(config, value) -> dict:
+    import copy
+    from core.gateway.xiaoai import control as speaker_control, prompts
+
+    voice = str((value or {}).get("voice") if isinstance(value, dict) else value or "").strip() or _current_tts_voice(config)
+    if not speaker_control.speakers:
+        raise ControlError("当前没有在线的小米音箱，请先连接音箱再试听")
+    link, dev = next(iter(speaker_control.speakers.values()))
+
+    preview_cfg = copy.deepcopy(config or {})
+    sel = (preview_cfg.get("selected_module") or {}).get("TTS") or "EdgeTTS"
+    preview_cfg.setdefault("selected_module", {})["TTS"] = sel
+    preview_cfg.setdefault("TTS", {}).setdefault(sel, {"type": "edge"})
+    preview_cfg["TTS"][sel]["voice"] = voice
+    preview_cfg["TTS"][sel].pop("private_voice", None)
+
+    pcm = await prompts.speech(preview_cfg, "你好，我是新的语音包，以后就由我来陪你聊天。")
+    if dev is not None:
+        await dev.interrupt()
+        dev.player.add(pcm)
+    else:
+        await link.play(pcm)
+    label = next((v["label"] for v in VOICE_PRESETS if v["id"] == voice), voice)
+    return {"message": f"正在音箱试听：{label}"}
+
+_AGENT_ID_RE = None
+
+
+def _valid_agent_id(agent_id: str) -> str:
+    import re
+    aid = str(agent_id or "").strip()
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{2,32}", aid):
+        raise ControlError("智能体 ID 只能用 2–32 位字母、数字、下划线或短横线")
+    return aid
+
+
+def _agents_view(config) -> list:
+    from core import gateway
+    from core.gateway.agents.webhook_agent import WebhookAgent
+
+    gateway.sync_dynamic_agents()
+    call_names = gateway.agent_call_names(config)
+    items = []
+    for agent_id, agent in gateway.AGENTS.items():
+        raw_names = call_names.get(agent_id)
+        if raw_names is None:
+            raw_names = agent.names(config)
+        names_list = [raw_names] if isinstance(raw_names, str) else list(raw_names or [])
+        base = {
+            "id": agent_id,
+            "title": agent.label(config),
+            "builtin": agent_id in gateway.BUILTIN_AGENT_NAMES,
+            "enabled": bool(agent.enabled(config)),
+            "call_names": names_list,
+        }
+        if isinstance(agent, WebhookAgent):
+            cfg = agent.resolve_config(config)
+            base.update({
+                "kind": "webhook",
+                "webhook_url": cfg["webhook_url"],
+                "has_secret": bool(cfg["webhook_secret"]),
+                "device_name": cfg["device_name"],
+                "timeout_seconds": cfg["timeout_seconds"],
+            })
+        else:
+            base["kind"] = "builtin"
+        items.append(base)
+    return items
+
+
+def _save_webhook_agent(config, value, *, force_id: str = "") -> tuple[str, str]:
+    from urllib.parse import urlparse
+    from core import gateway
+    from core.gateway import modules, settings
+    from core.gateway.agents.webhook_agent import resolve_webhook_config
+
+    if not isinstance(value, dict):
+        raise ControlError("请求格式不对")
+    agent_id = force_id or _valid_agent_id(value.get("id"))
+    if agent_id == "grok_bot":
+        raise ControlError("grok_bot 暂不支持通过 Webhook 表单修改")
+
+    config_key = "xmark" if agent_id == "xmark" else ""
+    default_title = "xMark 物品管家" if agent_id == "xmark" else agent_id
+    current = resolve_webhook_config(config, agent_id, config_key=config_key, default_title=default_title)
+
+    enabled = value.get("enabled") in (True, "on", "1", 1)
+    title = str(value.get("title") or current["title"] or agent_id).strip()
+    if len(title) > 40:
+        raise ControlError("智能体名称最多 40 个字")
+
+    url = str(value.get("webhook_url") or "").strip()
+    if enabled and not url:
+        raise ControlError(f"启用 {title} 时请填写 Webhook 地址")
+    if url:
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ControlError("Webhook 地址格式不对（需要 http:// 或 https:// 开头）")
+
+    raw_secret = value.get("webhook_secret")
+    if value.get("clear_secret") in (True, "on", "1", 1):
+        secret = ""
+    elif raw_secret is not None and str(raw_secret).strip():
+        secret = str(raw_secret).strip()
+    else:
+        secret = current["webhook_secret"]
+
+    device_name = str(value.get("device_name") or "").strip()
+    if len(device_name) > 50:
+        raise ControlError("设备名最多 50 个字")
+
+    raw_timeout = value.get("timeout_seconds")
+    if raw_timeout in (None, ""):
+        timeout = 15.0
+    else:
+        try:
+            timeout = float(raw_timeout)
+        except (TypeError, ValueError):
+            raise ControlError("超时时间要填数字（秒）") from None
+        if not 1 <= timeout <= 120:
+            raise ControlError("超时时间要在 1–120 秒之间")
+
+    entry = {
+        "title": title,
+        "enabled": enabled,
+        "webhook_url": url,
+        "webhook_secret": secret,
+        "device_name": device_name,
+        "timeout_seconds": timeout,
+    }
+    if "call_names" in value:
+        try:
+            names_list = settings.words(value.get("call_names") or "", allow_empty=True)
+        except settings.SettingError as e:
+            raise ControlError(str(e)) from None
+        entry["call_names"] = names_list
+        saved_names = settings.get("call_names")
+        saved_names = dict(saved_names) if isinstance(saved_names, dict) else {}
+        saved_names[agent_id] = names_list
+        settings.put("call_names", saved_names)
+
+    saved_agents = settings.get("agents")
+    saved_agents = dict(saved_agents) if isinstance(saved_agents, dict) else {}
+    saved_agents[agent_id] = entry
+    settings.put("agents", saved_agents)
+    if agent_id == "xmark":
+        settings.put("xmark", entry)
+
+    gateway.sync_dynamic_agents()
+    modules._cache["at"] = 0.0
+    return agent_id, f"{title} 已{'开启' if enabled else '关闭'}并保存，立即生效。"
+
+
+def _delete_agent(value) -> str:
+    from core import gateway
+    from core.gateway import modules, settings
+
+    agent_id = _valid_agent_id((value or {}).get("id") if isinstance(value, dict) else value)
+    if agent_id in gateway.BUILTIN_AGENT_NAMES:
+        raise ControlError("内置智能体不能删除，只能关闭")
+    saved_agents = settings.get("agents")
+    saved_agents = dict(saved_agents) if isinstance(saved_agents, dict) else {}
+    if agent_id not in saved_agents:
+        raise ControlError("没有找到这个智能体")
+    saved_agents.pop(agent_id, None)
+    settings.put("agents", saved_agents)
+
+    saved_names = settings.get("call_names")
+    if isinstance(saved_names, dict) and agent_id in saved_names:
+        saved_names = dict(saved_names)
+        saved_names.pop(agent_id, None)
+        settings.put("call_names", saved_names)
+    if settings.get("default_agent") == agent_id:
+        settings.put("default_agent", "")
+
+    gateway.sync_dynamic_agents()
+    modules._cache["at"] = 0.0
+    return f"已删除智能体 {agent_id}。"
+
+
+async def _test_agent(config, value) -> dict:
+    from types import SimpleNamespace
+    from core import gateway
+    from core.gateway.agent_session import Error, TextDelta
+
+    gateway.sync_dynamic_agents()
+    agent_id = str((value or {}).get("id") if isinstance(value, dict) else value or "").strip()
+    question = str((value or {}).get("question") if isinstance(value, dict) else "" or "").strip()
+    question = question or "你好，请简短回复测试连通性。"
+
+    agent = gateway.AGENTS.get(agent_id)
+    if agent is None:
+        raise ControlError("没有这个智能体")
+    if not agent.enabled(config):
+        raise ControlError("该智能体未开启，请先开启后再测试")
+
+    conn = SimpleNamespace(
+        config=config,
+        headers={"device-id": "gateway-test", "device-name": "网关测试"},
+        device_id="gateway-test",
+    )
+    session = agent.session(conn)
+    started = time.monotonic()
+    chunks = []
+    err_msg = ""
+    try:
+        async for ev in session.send(question):
+            if isinstance(ev, TextDelta):
+                chunks.append(ev.text)
+            elif isinstance(ev, Error):
+                err_msg = ev.voice or ev.message or "调用失败"
+                break
+    finally:
+        await session.close()
+    elapsed_ms = round((time.monotonic() - started) * 1000)
+    if err_msg:
+        raise ControlError(f"测试失败（{elapsed_ms} ms）：{err_msg}")
+    reply = "".join(chunks).strip() or "已收到响应"
+    preview = reply if len(reply) <= 80 else reply[:80] + "…"
+    return {"message": f"连通正常（{elapsed_ms} ms）：{preview}", "latency_ms": elapsed_ms, "reply": reply}
+
+
+def _xmark_view(config) -> dict:
+    from core.gateway import settings
+    from core.gateway.agents import xmark_agent
+
+    cfg = xmark_agent.effective_config(config)
+    return {
+        "enabled": bool(cfg["enabled"]),
+        "webhook_url": cfg["webhook_url"],
+        "has_secret": bool(cfg["webhook_secret"]),
+        "device_name": cfg["device_name"],
+        "timeout_seconds": cfg["timeout_seconds"],
+        "from_page": settings.get("xmark") is not None,
+    }
+
+
+def _save_xmark(config, value) -> str:
+    _, msg = _save_webhook_agent(config, value, force_id="xmark")
+    return msg.replace("xMark 物品管家 已", "xMark 物品管家已")
 
 
 def settings_view(config) -> dict:
     """What the page shows and edits."""
     from core import gateway
+    from core.gateway import models_store
     from core.gateway.xiaoai import control as speaker_control, server as speaker_server
 
     server = speaker_control.server
@@ -197,6 +572,12 @@ def settings_view(config) -> dict:
         "call_names": [{"agent": name, "label": gateway.AGENTS[name].label(config),
                         "names": [names[name]] if isinstance(names[name], str) else list(names[name] or [])}
                        for name in names],
+        "xmark": _xmark_view(config),
+        "default_agent": gateway._settings(config)[1] or "",
+        "agents": _agents_view(config),
+        "models": models_store.list_models(config),
+        "tts_voice": _current_tts_voice(config),
+        "voice_presets": VOICE_PRESETS,
     }
 
 
@@ -212,6 +593,33 @@ async def settings_action(config, action, value) -> dict:
             settings.put("auto_firmware", value in (True, "on", "1", 1))
             return {"message": "自动更新项目发布的固件：" + ("开" if releases.auto_update() else "关")}
         return {"message": await releases.run_check(config)}
+    if action == "test_agent":
+        return await _test_agent(config, value)
+    if action == "set_tts_voice":
+        return {"message": _set_tts_voice(config, value)}
+    if action == "preview_tts_voice":
+        return await _preview_tts_voice(config, value)
+    if action == "set_default_agent":
+        gateway.sync_dynamic_agents()
+        agent_id = str(value or "").strip()
+        if agent_id and agent_id not in gateway.AGENTS:
+            raise ControlError("没有这个智能体")
+        settings.put("default_agent", agent_id)
+        label = gateway.AGENTS[agent_id].label(config) if agent_id else "默认对话模型"
+        return {"message": f"默认路由已设为：{label}。"}
+    if action in ("set_xmark", "set_agent", "delete_agent"):
+        if action == "set_xmark":
+            message = _save_xmark(config, value)
+        elif action == "set_agent":
+            _, message = _save_webhook_agent(config, value)
+        else:
+            message = _delete_agent(value)
+        server = speaker_control.server
+        if server:
+            _, skipped = await server.reload()
+            if skipped:
+                message += f" 唤醒词模型认不了这些：{ '、'.join(skipped) }。"
+        return {"message": message}
     try:
         if action == "set_speaker_wake_words":
             words = settings.words(value)

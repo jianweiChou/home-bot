@@ -13,6 +13,8 @@ import time
 from collections import deque
 from pathlib import Path
 
+from core import paths
+
 RECENT_MAX = 30
 # Board types the firmware reports in OTA (board.type) -> the names used in our docs
 BOARD_NAMES = (("lichuang", "立创实战派"), ("amoled-1.75", "微雪 1.75C"), ("stopwatch", "M5Stack StopWatch"),
@@ -24,7 +26,12 @@ BRIDGE_TYPES = {"open-xiaoai-bridge", "open-xiaoai"}
 # Types our check scripts use (tools/verify, probes): shown only while connected
 SIMULATED_TYPES = {"local-test", "probe"}
 
-BOARDS_PATH = Path("data") / "gateway_boards.json"  # relative to the server directory
+_DEFAULT_BOARDS_PATH = Path("data") / "gateway_boards.json"
+BOARDS_PATH = _DEFAULT_BOARDS_PATH  # relative to the server directory
+
+
+def _boards_path() -> Path:
+    return BOARDS_PATH if BOARDS_PATH != _DEFAULT_BOARDS_PATH else paths.data_path("gateway_boards.json")
 
 _started = time.time()
 _boards = {}  # device id -> type, version (from OTA), ip, wake word, last seen
@@ -48,21 +55,37 @@ def names() -> dict:
 
 def load():
     try:
-        data = json.loads(BOARDS_PATH.read_text(encoding="utf-8"))
+        data = json.loads(_boards_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return
     if isinstance(data, dict):
         _boards.update({k: v for k, v in data.items() if isinstance(v, dict)})
 
 
+def is_board_online(device_id: str) -> bool:
+    if device_id in _linked:
+        return True
+    return any(getattr(c, "device_id", None) == device_id for c in list(_conns.values()))
+
+
+def remove_board(device_id: str) -> bool:
+    if device_id not in _boards:
+        return False
+    _boards.pop(device_id, None)
+    _robots.pop(device_id, None)
+    _save()
+    return True
+
+
 def _save():
     real = {k: v for k, v in _boards.items() if v.get("type") not in SIMULATED_TYPES}
     try:
-        BOARDS_PATH.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=BOARDS_PATH.parent, prefix=".gateway_boards.", suffix=".tmp")
+        p = _boards_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=".gateway_boards.", suffix=".tmp")
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(real, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, BOARDS_PATH)
+        os.replace(tmp, p)
     except OSError:
         pass  # the page is only a view; never let it break a connection
 
@@ -216,11 +239,39 @@ def note_wake(device_id, word, reply):
                         "layer": "wake", "target": reply, "first_audio": None, "_t": time.monotonic()})
 
 
-def finish(record, layer, target):
+def finish(record, layer, target, agent_id=""):
     record["layer"], record["target"] = layer, target
     if layer not in ("wake",):
         _totals["sentences"] += 1
         _totals["local"] += layer in ("skill", "filter", "call")
+    try:
+        from core.gateway import conversations
+
+        device_id = record.get("device") or ""
+        info = _boards.get(device_id, {})
+        device_name = board_name(info["type"]) if info.get("type") else ""
+        reply_obj = record.get("reply") or {}
+        reply_val = reply_obj.get("text") or record.get("_error_reply") or ""
+        first_ms = round(record["first_audio"] * 1000) if record.get("first_audio") is not None else None
+        total_ms = round((time.monotonic() - record["_t"]) * 1000) if record.get("_t") is not None else None
+        saved = conversations.record_turn({
+            "ts": record.get("time"),
+            "device_id": device_id,
+            "device_name": device_name,
+            "layer": layer,
+            "agent": agent_id or "",
+            "target": target,
+            "raw": record.get("raw") or "",
+            "text": record.get("text") or "",
+            "reply": reply_val,
+            "status": record.get("_status") or ("waiting" if reply_obj.get("state") == "waiting" else "ok"),
+            "first_audio_ms": first_ms,
+            "total_ms": total_ms,
+            "telemetry": record.get("_telemetry"),
+        })
+        record["_conv_id"] = saved["id"]
+    except OSError:
+        pass
 
 
 # G23: the AI's answer under the sentence it answers, for the "最近的话" page.
@@ -294,6 +345,12 @@ def reply_stopped(conn, interrupted=False):
         return
     if interrupted:
         reply["state"] = "interrupted"
+        if record.get("_conv_id"):
+            try:
+                from core.gateway import conversations
+                conversations.update_turn(record["_conv_id"], {"status": "interrupted", "add_tag": "interrupted"})
+            except OSError:
+                pass
     else:
         reply["state"], reply["upto"] = "done", len(reply["text"])
     conn.gateway_reply_record = None
@@ -304,6 +361,12 @@ def note_audio(conn):
     record = getattr(conn, "gateway_record", None)
     if record is not None and record["first_audio"] is None:
         record["first_audio"] = round(time.monotonic() - record["_t"], 2)
+        if record.get("_conv_id"):
+            try:
+                from core.gateway import conversations
+                conversations.update_turn(record["_conv_id"], {"first_audio_ms": round(record["first_audio"] * 1000)})
+            except OSError:
+                pass
 
 
 def _with_play(info, device_id):

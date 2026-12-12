@@ -10,7 +10,14 @@ import threading
 import time
 from pathlib import Path
 
-PATH = Path("data") / "agent_sessions.json"  # relative to the server directory, like .config.yaml
+from core import paths
+
+_DEFAULT_PATH = Path("data") / "agent_sessions.json"
+PATH = _DEFAULT_PATH  # relative to the server directory, like .config.yaml
+
+
+def _path() -> Path:
+    return PATH if PATH != _DEFAULT_PATH else paths.data_path("agent_sessions.json")
 NAMESPACE = "gateway_agent"
 
 _lock = threading.Lock()
@@ -18,7 +25,7 @@ _lock = threading.Lock()
 
 def _read_all() -> dict:
     try:
-        with open(PATH, "r", encoding="utf-8") as f:
+        with open(_path(), "r", encoding="utf-8") as f:
             data = json.load(f)
         return data if isinstance(data, dict) else {}
     except (FileNotFoundError, json.JSONDecodeError):
@@ -26,12 +33,13 @@ def _read_all() -> dict:
 
 
 def _write_all(data: dict) -> None:
-    PATH.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=PATH.parent, prefix=".agent_sessions.", suffix=".tmp")
+    p = _path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=".agent_sessions.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, PATH)
+        os.replace(tmp, p)
     except BaseException:
         if os.path.exists(tmp):
             os.unlink(tmp)

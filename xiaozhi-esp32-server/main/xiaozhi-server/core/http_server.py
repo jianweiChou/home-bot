@@ -79,7 +79,11 @@ class SimpleHttpServer:
                         web.post("/bot/reply", self.bot_reply_handler.handle_post),
                         # Gateway page (core/gateway/page.py)
                         web.get("/gateway", self.gateway_page_handler.handle_page),
+                        web.get("/gateway/ui/{path:.*}", self.gateway_page_handler.handle_ui),
                         web.get("/gateway/api/status", self.gateway_page_handler.handle_status),
+                        web.get("/gateway/api/conversations", self.gateway_page_handler.handle_conversations),
+                        web.get("/gateway/api/conversations/export", self.gateway_page_handler.handle_conversations_export),
+                        web.get("/gateway/api/flywheel", self.gateway_page_handler.handle_flywheel),
                         web.get("/gateway/assets/{filename}", self.gateway_page_handler.handle_assets),
                         web.post("/gateway/api/wake_word", self.gateway_page_handler.handle_wake_word),
                         web.post("/gateway/api/firmware", self.gateway_page_handler.handle_firmware),

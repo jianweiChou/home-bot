@@ -432,7 +432,7 @@ function keepTyping(el, draw) {
 }
 function renderDevices() {
   const el = document.getElementById("devices");
-  if (!data.boards.length) { keepTyping(el, () => el.innerHTML = `<div class="card empty">后端启动以来还没有板子连上来。</div>` + speakerFlashCard() + speakerSetupCard()); return; }
+  if (!data.boards.length) { keepTyping(el, () => el.innerHTML = `<div class="card empty">后端启动以来还没有板子连上来。</div>` + speakerFlashCard() + speakerSetupCard() + xmarkCard() + callNamesCard()); return; }
   keepTyping(el, () => el.innerHTML = data.boards.map(b => {
     const i = b.info;
     const head = `<h3><span class="dot ${b.online ? "" : "off"}"></span>${esc(b.name)}</h3>
@@ -465,7 +465,7 @@ function renderDevices() {
       <p class="note">紫色是 AI 能调的工具；"仅后端"的不给 AI，只有后端能调（改唤醒词、重启、升级固件都用它们）。最低剩余内存是开机以来的最低值；固件不报 PSRAM。
         ${b.online ? "" : "板子待机中，"}读取于 ${clock(i.read_at)}（${ago(i.read_at)}前）。</p>
     </div>`;
-  }).join("") + speakerFlashCard() + speakerSetupCard() + callNamesCard() + releasesCard());
+  }).join("") + speakerFlashCard() + speakerSetupCard() + xmarkCard() + callNamesCard() + releasesCard());
 }
 // G18e: firmware the project owner publishes (signed), checked hourly, put in data/bin when it passes
 function releasesCard() {
@@ -653,6 +653,37 @@ function speakerWakeEditor() {
     <p class="note">几个词用顿号或逗号隔开，最多 10 个；改完马上生效，不用重启。下面"呼名"里每个 AI 的名字也能直接唤醒音箱。
       ${st.skipped && st.skipped.length ? `<b>唤醒词模型认不了：${esc(joinWords(st.skipped))}</b>，音箱不会被它们唤醒。` : ""}</p>`;
 }
+function xmarkCard() {
+  if (!canControl()) return "";
+  const x = (data.settings || {}).xmark;
+  if (!x) return "";
+  return `<div class="card device">
+    <h3>xMark 物品管家 <span class="pill ${x.enabled ? "ok" : ""}">${x.enabled ? "已开启" : "未开启"}</span></h3>
+    <div class="sub">通过网关页面直接配置，保存后立即生效（存在 data/gateway_settings.json，优先于 .config.yaml）</div>
+    <div class="form">
+      <label class="check"><input id="xm-enabled" type="checkbox" data-keep ${x.enabled ? "checked" : ""}> 启用 xMark 物品管家</label>
+      <label style="grid-column:1 / -1">Webhook 地址<input id="xm-url" data-keep value="${esc(x.webhook_url || "")}" placeholder="http://127.0.0.1:3000/api/v1/xiaoai/webhook"></label>
+      <label>Webhook 密钥<input id="xm-secret" type="password" data-keep autocomplete="off" placeholder="${x.has_secret ? "已设置（留空保持不变）" : "如 xmark-xiaoai-2026"}"></label>
+      <label>音箱设备名<input id="xm-dev" data-keep value="${esc(x.device_name || "")}" placeholder="客厅音箱"></label>
+      <label>超时（秒）<input id="xm-timeout" type="number" min="1" max="120" step="1" data-keep value="${esc(x.timeout_seconds ?? 15)}" placeholder="15"></label>
+    </div>
+    <div class="btns"><button class="btn" data-xmark-save="1">保存 xMark 配置</button></div>
+    <p class="note">本机同机部署推荐填 <code>http://127.0.0.1:3000/api/v1/xiaoai/webhook</code>。密钥已设置时页面不回显明文，留空保存会保留原密钥。</p>
+  </div>`;
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest("button[data-xmark-save]"); if (!b) return;
+  const secretEl = document.getElementById("xm-secret");
+  const secret = secretEl.value.trim();
+  secretEl.value = "";
+  act("set_xmark", "", {
+    enabled: document.getElementById("xm-enabled").checked,
+    webhook_url: document.getElementById("xm-url").value.trim(),
+    webhook_secret: secret,
+    device_name: document.getElementById("xm-dev").value.trim(),
+    timeout_seconds: Number(document.getElementById("xm-timeout").value || 15),
+  });
+});
 function callNamesCard() {
   const st = data.settings || {}, rows = st.call_names || [];
   if (!canControl() || !rows.length) return "";

@@ -136,9 +136,11 @@ async def hand_over(conn, agent, text) -> bool:
     conn.bot_input_until = 0
     conn.client_abort = False
     conn.sentence_id = uuid.uuid4().hex
+    conn.gateway_agent_used = agent.name
     await send_stt_message(conn, text)
     acked, said, error = None, "", None
-    async for event in _session(conn, agent).send(command):
+    session = _session(conn, agent)
+    async for event in session.send(command):
         if isinstance(event, Activity) and event.label in (HANDING_OVER, WAITING_FOR_REPLY):
             if event.label == WAITING_FOR_REPLY and _bot_ui(conn):
                 # Stop ordinary input now: speech that continues past the hand-over would otherwise
@@ -155,6 +157,13 @@ async def hand_over(conn, agent, text) -> bool:
             break
         elif isinstance(event, Done):
             break
+    rec = getattr(conn, "gateway_record", None)
+    if rec is not None:
+        if getattr(session, "last_telemetry", None):
+            rec["_telemetry"] = session.last_telemetry
+        if error is not None:
+            rec["_status"] = "timeout" if error.kind == ErrorKind.TIMEOUT else "error"
+            rec["_error_reply"] = error.voice_message
     if error is not None and acked is None:
         conn.gateway_not_sent = error.voice_message  # shown on the gateway page as not sent
         if not conn.client_abort:

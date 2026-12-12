@@ -139,5 +139,55 @@ class MusicActionTest(unittest.IsolatedAsyncioTestCase):
         volume.assert_called_once_with(30)
 
 
+class DeleteBoardTest(unittest.TestCase):
+    def setUp(self):
+        status._boards.clear()
+        patcher = mock.patch.object(status, "BOARDS_PATH", Path(tempfile.mkdtemp()) / "gateway_boards.json")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_delete_offline_board_and_reject_online_board(self):
+        status._boards["xiaoai-172.20.0.1"] = {"type": "open-xiaoai", "ip": "172.20.0.1"}
+        status._boards["xiaoai-192.168.31.41"] = {"type": "open-xiaoai", "ip": "192.168.31.41"}
+        status._linked.add("xiaoai-192.168.31.41")
+        self.addCleanup(status._linked.discard, "xiaoai-192.168.31.41")
+
+        with self.assertRaises(control.ControlError):
+            control.delete_board("31.41")
+
+        res = control.delete_board("0.0.1")
+        self.assertEqual(res["message"], "已移除设备记录。")
+        self.assertNotIn("xiaoai-172.20.0.1", status._boards)
+        self.assertIn("xiaoai-192.168.31.41", status._boards)
+
+
+class TtsVoiceTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        from core.gateway import settings
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        p = mock.patch.object(settings, "PATH", Path(tmp.name) / "gateway_settings.json")
+        p.start()
+        self.addCleanup(p.stop)
+
+    async def test_set_tts_voice_updates_settings_and_active_conn(self):
+        from core.gateway.xiaoai import prompts
+        cfg = {"selected_module": {"TTS": "EdgeTTS"}, "TTS": {"EdgeTTS": {"type": "edge", "voice": "zh-CN-XiaoxiaoNeural"}}}
+        fake_conn = SimpleNamespace(tts=SimpleNamespace(voice="zh-CN-XiaoxiaoNeural"))
+        status._conns[999] = fake_conn
+        self.addCleanup(status._conns.pop, 999, None)
+        prompts._cache["在"] = b"123"
+
+        res = await control.settings_action(cfg, "set_tts_voice", {"voice": "zh-CN-YunxiNeural"})
+        self.assertIn("云希", res["message"])
+        self.assertEqual(fake_conn.tts.voice, "zh-CN-YunxiNeural")
+        self.assertEqual(cfg["TTS"]["EdgeTTS"]["voice"], "zh-CN-YunxiNeural")
+        self.assertNotIn("在", prompts._cache)
+        self.assertEqual(control.settings_view(cfg)["tts_voice"], "zh-CN-YunxiNeural")
+
+        with self.assertRaises(control.ControlError):
+            await control.settings_action(cfg, "set_tts_voice", {"voice": "bad voice"})
+
+
 if __name__ == "__main__":
     unittest.main()

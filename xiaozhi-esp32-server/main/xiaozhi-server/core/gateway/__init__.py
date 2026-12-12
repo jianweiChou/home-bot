@@ -40,16 +40,46 @@ def register_agent(agent: Agent):
     AGENTS[agent.name] = agent
 
 
+BUILTIN_AGENT_NAMES = frozenset(a.name for a in builtin.AGENTS)
+_DYNAMIC_AGENT_IDS: set[str] = set()
+
 for _skill in builtin.SKILLS:
     register_skill(_skill)
 for _agent in builtin.AGENTS:
     register_agent(_agent)
 
 
+def sync_dynamic_agents():
+    """Sync dynamically registered WebhookAgent entries from data/gateway_settings.json."""
+    from core.gateway import settings
+    from core.gateway.agents.webhook_agent import WebhookAgent
+
+    saved = settings.get("agents")
+    saved = saved if isinstance(saved, dict) else {}
+    for name in list(_DYNAMIC_AGENT_IDS):
+        if name not in saved:
+            AGENTS.pop(name, None)
+            _DYNAMIC_AGENT_IDS.discard(name)
+    for agent_id, cfg in saved.items():
+        if agent_id in BUILTIN_AGENT_NAMES or not isinstance(cfg, dict):
+            continue
+        AGENTS[agent_id] = WebhookAgent(
+            agent_id,
+            title=str(cfg.get("title") or agent_id),
+            call_names=cfg.get("call_names") or (),
+        )
+        _DYNAMIC_AGENT_IDS.add(agent_id)
+
+
 def _settings(config):
+    from core.gateway import settings
+
+    sync_dynamic_agents()
     gateway = config.get("gateway") or {}
     skills = gateway.get("skills", DEFAULT_SKILLS)
-    agent = gateway.get("agent", DEFAULT_AGENT)
+    agent = settings.get("default_agent")
+    if agent is None:
+        agent = gateway.get("agent", DEFAULT_AGENT)
     return list(skills or []), agent or None
 
 
@@ -75,6 +105,7 @@ def agent_call_names(config) -> dict:
     (data/gateway_settings.json) come first, then `gateway.call_names` in the config, then the module's own."""
     from core.gateway import settings
 
+    sync_dynamic_agents()
     custom = (config.get("gateway") or {}).get("call_names")
     custom = dict(custom) if isinstance(custom, dict) else {}
     saved = settings.get("call_names")
@@ -159,6 +190,7 @@ def is_filler(conn, text):
 async def dispatch(conn, text) -> bool:
     """True when a skill or the AI took the sentence; False leaves it to the upstream chat flow."""
     record = status.begin(conn, text)
+    conn.gateway_agent_used = ""
     if is_filler(conn, text):
         # Nothing is said either: the device keeps listening for the real sentence
         conn.logger.bind(tag=TAG).info(f"只有语气词，不提交: {text}")
@@ -181,7 +213,8 @@ async def dispatch(conn, text) -> bool:
     elif layer == "agent" and conn.gateway_not_sent:
         # The AI took the sentence but did not send it (a repeat within 30s, missing config...)
         layer, target = "filter", status.not_sent_reason(conn.gateway_not_sent)
-    status.finish(record, layer, target)
+    agent_id = getattr(conn, "gateway_agent_used", "") if layer == "agent" else ("upstream" if layer == "upstream" else "")
+    status.finish(record, layer, target, agent_id=agent_id)
     return handled
 
 

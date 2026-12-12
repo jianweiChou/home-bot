@@ -31,8 +31,11 @@ REPLY_ECHO_SECONDS = 0.2
 CALL_ECHO_SECONDS = 0.8
 
 
+from core import paths
+
 # 配置里没写 token_file 时，网关页面接入音箱（G25）生成的 token 放这里（相对后端目录，和 gateway_settings.json 一样）
-DEFAULT_TOKEN_FILE = Path("data") / "xiaoai_token.txt"
+_DEFAULT_TOKEN_FILE = Path("data") / "xiaoai_token.txt"
+DEFAULT_TOKEN_FILE = _DEFAULT_TOKEN_FILE
 
 
 def settings(config):
@@ -57,7 +60,9 @@ def wake_words(config):
 
 def token_path(xiaoai) -> Path:
     path = str(xiaoai.get("token_file") or "").strip()
-    return Path(path).expanduser() if path else DEFAULT_TOKEN_FILE
+    if path:
+        return Path(path).expanduser()
+    return DEFAULT_TOKEN_FILE if DEFAULT_TOKEN_FILE != _DEFAULT_TOKEN_FILE else paths.data_path("xiaoai_token.txt")
 
 
 def read_token(xiaoai):

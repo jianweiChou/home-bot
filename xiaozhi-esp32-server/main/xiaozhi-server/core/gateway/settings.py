@@ -13,7 +13,14 @@ import tempfile
 import threading
 from pathlib import Path
 
-PATH = Path("data") / "gateway_settings.json"  # relative to the server directory, like .config.yaml
+from core import paths
+
+_DEFAULT_PATH = Path("data") / "gateway_settings.json"
+PATH = _DEFAULT_PATH  # tests may patch PATH directly
+
+
+def _path() -> Path:
+    return PATH if PATH != _DEFAULT_PATH else paths.data_path("gateway_settings.json")
 MAX_WORDS = 10
 MAX_LENGTH = 20
 # A wake word or call name: Chinese characters, letters, digits and spaces
@@ -27,8 +34,9 @@ class SettingError(Exception):
 
 
 def _read_all() -> dict:
+    p = _path()
     try:
-        with open(PATH, "r", encoding="utf-8") as f:
+        with open(p, "r", encoding="utf-8") as f:
             data = json.load(f)
         return data if isinstance(data, dict) else {}
     except (FileNotFoundError, json.JSONDecodeError):
@@ -36,12 +44,13 @@ def _read_all() -> dict:
 
 
 def _write_all(data: dict) -> None:
-    PATH.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=PATH.parent, prefix=".gateway_settings.", suffix=".tmp")
+    p = _path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=".gateway_settings.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, PATH)
+        os.replace(tmp, p)
     except BaseException:
         if os.path.exists(tmp):
             os.unlink(tmp)

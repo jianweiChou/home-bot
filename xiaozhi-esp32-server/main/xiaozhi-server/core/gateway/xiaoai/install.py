@@ -16,11 +16,18 @@ import re
 import tempfile
 from pathlib import Path
 
+from core import paths
+
 REPO = Path(__file__).resolve().parents[6]
 CLIENT_SHA256 = "ec2a78a80d3ea71b8df584526a332b1872fc65aecd15f89aaee7b96ccb7101bd"  # build_client.sh 在 Mac 上编出来的
 CLIENT_FILE = REPO / "zongzhu-speaker" / "client" / "bin" / "client"
 INIT_FILE = REPO / "zongzhu-speaker" / "client" / "init.sh"
-KNOWN_HOSTS = Path("data") / "xiaoai_known_hosts.json"  # 相对后端目录，和 gateway_settings.json 一样
+_DEFAULT_KNOWN_HOSTS = Path("data") / "xiaoai_known_hosts.json"
+KNOWN_HOSTS = _DEFAULT_KNOWN_HOSTS  # 相对后端目录，和 gateway_settings.json 一样
+
+
+def _known_hosts_path() -> Path:
+    return KNOWN_HOSTS if KNOWN_HOSTS != _DEFAULT_KNOWN_HOSTS else paths.data_path("xiaoai_known_hosts.json")
 MODELS = ("OH2P",)
 WORK = "/data/open-xiaoai"
 SSH_TIMEOUT = 15
@@ -60,18 +67,19 @@ def parse_version(text: str) -> dict:
 # 主机密钥：{ip: "ssh-rsa AAAA..."}
 def _known() -> dict:
     try:
-        data = json.loads(KNOWN_HOSTS.read_text(encoding="utf-8"))
+        data = json.loads(_known_hosts_path().read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
 
 
 def _save_known(data: dict):
-    KNOWN_HOSTS.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=KNOWN_HOSTS.parent, prefix=".xiaoai_known_hosts.", suffix=".tmp")
+    p = _known_hosts_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=".xiaoai_known_hosts.", suffix=".tmp")
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, KNOWN_HOSTS)
+    os.replace(tmp, p)
 
 
 def forget_host(host: str) -> bool:
