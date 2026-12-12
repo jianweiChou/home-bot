@@ -108,6 +108,59 @@ def _session(conn, agent):
     return sessions[agent.name]
 
 
+_STREAM_BREAK_STRONG = set("。！？；\n!?")
+_STREAM_BREAK_SOFT = set("，,、：:")
+
+
+def _pop_speakable_chunk(buf: str) -> tuple[str, str]:
+    """Extract a ready-to-speak clause from streaming buffer, or ('', buf)."""
+    for idx, ch in enumerate(buf):
+        if ch in _STREAM_BREAK_STRONG and idx >= 2:
+            return buf[:idx + 1].strip(), buf[idx + 1:]
+        if ch in _STREAM_BREAK_SOFT and idx >= 8:
+            return buf[:idx + 1].strip(), buf[idx + 1:]
+    if len(buf) >= 36:
+        return buf.strip(), ""
+    return "", buf
+
+
+def _enqueue_stream_chunk(conn, chunk: str, *, started: bool) -> bool:
+    from core.providers.tts.dto.dto import ContentType, SentenceType, TTSMessageDTO
+
+    tts = getattr(conn, "tts", None)
+    if tts is None or not hasattr(tts, "tts_text_queue"):
+        return False
+    if not started:
+        tts.tts_text_queue.put(
+            TTSMessageDTO(
+                sentence_id=conn.sentence_id,
+                sentence_type=SentenceType.FIRST,
+                content_type=ContentType.ACTION,
+            )
+        )
+    tts.tts_one_sentence(conn, ContentType.TEXT, content_detail=chunk)
+    return True
+
+
+def _finish_stream_tts(conn, full_text: str) -> None:
+    from core.providers.tts.dto.dto import ContentType, SentenceType, TTSMessageDTO
+    from core.utils.dialogue import Message
+
+    tts = getattr(conn, "tts", None)
+    if tts is None or not hasattr(tts, "tts_text_queue"):
+        return
+    tts.store_tts_text(conn.sentence_id, full_text)
+    tts.tts_text_queue.put(
+        TTSMessageDTO(
+            sentence_id=conn.sentence_id,
+            sentence_type=SentenceType.LAST,
+            content_type=ContentType.ACTION,
+        )
+    )
+    if getattr(conn, "dialogue", None) is not None:
+        conn.dialogue.put(Message(role="assistant", content=full_text))
+
+
 async def hand_over(conn, agent, text) -> bool:
     """True when the AI took the sentence (or it was only the wake word again)."""
     from core.handle.grokBotHandle import extract_command, strip_wake_phrase, wake_options
@@ -139,6 +192,9 @@ async def hand_over(conn, agent, text) -> bool:
     conn.gateway_agent_used = agent.name
     await send_stt_message(conn, text)
     acked, said, error = None, "", None
+    stream_buf = ""
+    stream_started = False
+    can_stream_tts = not agent.ack and getattr(getattr(conn, "tts", None), "tts_text_queue", None) is not None
     session = _session(conn, agent)
     async for event in session.send(command):
         if isinstance(event, Activity) and event.label in (HANDING_OVER, WAITING_FOR_REPLY):
@@ -152,6 +208,13 @@ async def hand_over(conn, agent, text) -> bool:
             acked = await phrases.speak(conn, agent.ack)
         elif isinstance(event, TextDelta):
             said += event.text
+            if can_stream_tts and not conn.client_abort:
+                stream_buf += event.text
+                while True:
+                    chunk, stream_buf = _pop_speakable_chunk(stream_buf)
+                    if not chunk:
+                        break
+                    stream_started = _enqueue_stream_chunk(conn, chunk, started=stream_started)
         elif isinstance(event, Error):
             error = event
             break
@@ -164,19 +227,26 @@ async def hand_over(conn, agent, text) -> bool:
         if error is not None:
             rec["_status"] = "timeout" if error.kind == ErrorKind.TIMEOUT else "error"
             rec["_error_reply"] = error.voice_message
-    if error is not None and acked is None:
+    if error is not None and acked is None and not stream_started:
         conn.gateway_not_sent = error.voice_message  # shown on the gateway page as not sent
         if not conn.client_abort:
             speak_txt(conn, error.voice_message)
         return True
     if conn.client_abort:
+        if stream_started:
+            _finish_stream_tts(conn, said)
         return True
     text = error.voice_message if error else said
     if said and error is None:
         from core.gateway import status
 
         status.reply_text(conn, said)  # shown under the sentence on the gateway page (G23)
-    if not acked:
+    if stream_started:
+        tail = (error.voice_message if error else stream_buf).strip()
+        if tail:
+            _enqueue_stream_chunk(conn, tail, started=True)
+        _finish_stream_tts(conn, said or text)
+    elif not acked:
         speak_txt(conn, text or agent.accepted)
     elif text:
         await _say_after_ack(conn, text, show=error is not None and error.kind != ErrorKind.UNKNOWN)

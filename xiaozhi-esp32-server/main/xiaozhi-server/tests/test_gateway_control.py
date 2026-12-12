@@ -188,6 +188,40 @@ class TtsVoiceTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(control.ControlError):
             await control.settings_action(cfg, "set_tts_voice", {"voice": "bad voice"})
 
+        # Switch to macOS offline TTS
+        res_mac = await control.settings_action(cfg, "set_tts_voice", {"voice": "macos:Tingting"})
+        self.assertIn("婷婷", res_mac["message"])
+        self.assertEqual(control.settings_view(cfg)["tts_voice"], "macos:Tingting")
+        self.assertEqual(fake_conn.tts.voice, "Tingting")
+        self.assertEqual(fake_conn.tts.audio_file_type, "wav")
+
+    async def test_set_tts_voice_opens_audio_channels_and_closes_old_tts(self):
+        cfg = {"selected_module": {"TTS": "EdgeTTS"}, "TTS": {"EdgeTTS": {"type": "edge", "voice": "zh-CN-XiaoxiaoNeural"}}}
+        closed = []
+        opened = []
+
+        class _OldTTS:
+            voice = "Tingting"
+
+            async def close(self):
+                closed.append(True)
+
+        class _NewTTS:
+            voice = "zh-CN-XiaoxiaoNeural"
+
+            async def open_audio_channels(self, conn):
+                opened.append(conn)
+
+        fake_conn = SimpleNamespace(tts=_OldTTS(), sample_rate=24000)
+        status._conns[998] = fake_conn
+        self.addCleanup(status._conns.pop, 998, None)
+
+        with mock.patch("core.utils.modules_initialize.initialize_tts", return_value=_NewTTS()):
+            await control.settings_action(cfg, "set_tts_voice", {"voice": "zh-CN-XiaoxiaoNeural"})
+
+        self.assertEqual(opened, [fake_conn])
+        self.assertEqual(closed, [True])
+
 
 if __name__ == "__main__":
     unittest.main()

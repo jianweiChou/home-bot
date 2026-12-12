@@ -261,21 +261,35 @@ SETTING_ACTIONS = {
 }
 
 VOICE_PRESETS = [
-    {"id": "zh-CN-XiaoxiaoNeural", "label": "晓晓（温柔女声 · 默认）"},
-    {"id": "zh-CN-XiaoyiNeural", "label": "晓伊（活泼女声）"},
-    {"id": "zh-CN-YunxiNeural", "label": "云希（阳光男声）"},
-    {"id": "zh-CN-YunjianNeural", "label": "云健（沉稳男声）"},
-    {"id": "zh-CN-YunyangNeural", "label": "云扬（专业男声）"},
-    {"id": "zh-CN-YunxiaNeural", "label": "云夏（少年童声）"},
-    {"id": "zh-CN-liaoning-XiaobeiNeural", "label": "晓北（东北话）"},
-    {"id": "zh-CN-shaanxi-XiaoniNeural", "label": "晓妮（陕西话）"},
+    {"id": "macos:Tingting", "label": "Mac 本地离线 · 婷婷（普通话 · 0.2秒极速）"},
+    {"id": "macos:Meijia", "label": "Mac 本地离线 · 美佳（台湾国语 · 0.2秒极速）"},
+    {"id": "macos:Sinji", "label": "Mac 本地离线 · 善怡（粤语 · 0.2秒极速）"},
+    {"id": "zh-CN-XiaoxiaoNeural", "label": "在线 EdgeTTS · 晓晓（温柔女声）"},
+    {"id": "zh-CN-XiaoyiNeural", "label": "在线 EdgeTTS · 晓伊（活泼女声）"},
+    {"id": "zh-CN-YunxiNeural", "label": "在线 EdgeTTS · 云希（阳光男声）"},
+    {"id": "zh-CN-YunjianNeural", "label": "在线 EdgeTTS · 云健（沉稳男声）"},
+    {"id": "zh-CN-YunyangNeural", "label": "在线 EdgeTTS · 云扬（专业男声）"},
+    {"id": "zh-CN-YunxiaNeural", "label": "在线 EdgeTTS · 云夏（少年童声）"},
+    {"id": "zh-CN-liaoning-XiaobeiNeural", "label": "在线 EdgeTTS · 晓北（东北话）"},
+    {"id": "zh-CN-shaanxi-XiaoniNeural", "label": "在线 EdgeTTS · 晓妮（陕西话）"},
 ]
+
+
+def _parse_voice_spec(raw: str) -> tuple[str, str, str]:
+    text = str(raw or "").strip()
+    if text.startswith("macos:"):
+        voice = text[6:].strip() or "Tingting"
+        return "macos_say", voice, f"macos:{voice}"
+    return "edge", text, text
 
 
 def _current_tts_voice(config) -> str:
     from core.gateway import settings
 
+    engine = str(settings.get("tts_engine") or "").strip()
     saved = str(settings.get("tts_voice") or "").strip()
+    if engine == "macos_say":
+        return f"macos:{saved or 'Tingting'}"
     if saved:
         return saved
     sel = ((config or {}).get("selected_module") or {}).get("TTS") or ""
@@ -283,57 +297,87 @@ def _current_tts_voice(config) -> str:
     return str(tts_cfg.get("private_voice") or tts_cfg.get("voice") or "zh-CN-XiaoxiaoNeural").strip()
 
 
-def _set_tts_voice(config, value) -> str:
+async def _set_tts_voice(config, value) -> str:
     from core.gateway import modules, settings
     from core.gateway.xiaoai import control as speaker_control, prompts
+    from core.utils.modules_initialize import initialize_tts
 
-    voice = str((value or {}).get("voice") if isinstance(value, dict) else value or "").strip()
-    if not voice or len(voice) > 80 or any(c.isspace() for c in voice):
+    raw = str((value or {}).get("voice") if isinstance(value, dict) else value or "").strip()
+    if not raw or len(raw) > 80 or any(c.isspace() for c in raw):
         raise ControlError("语音包 ID 格式不对（不能含空格）")
+    engine, voice, spec = _parse_voice_spec(raw)
+    settings.put("tts_engine", engine)
     settings.put("tts_voice", voice)
 
     sel = ((config or {}).get("selected_module") or {}).get("TTS") or ""
-    if sel and isinstance((config or {}).get("TTS"), dict) and isinstance(config["TTS"].get(sel), dict):
+    if engine == "edge" and sel and isinstance((config or {}).get("TTS"), dict) and isinstance(config["TTS"].get(sel), dict):
         config["TTS"][sel]["voice"] = voice
         config["TTS"][sel].pop("private_voice", None)
 
-    for conn in list(status._conns.values()):
-        if getattr(conn, "tts", None) is not None:
+    async def _refresh_conn_tts(conn):
+        if conn is None or getattr(conn, "tts", None) is None:
+            return
+        if sel and isinstance((config or {}).get("TTS"), dict) and config["TTS"].get(sel):
+            old_tts = conn.tts
+            new_tts = initialize_tts(config)
+            if callable(getattr(new_tts, "open_audio_channels", None)) and hasattr(conn, "sample_rate"):
+                await new_tts.open_audio_channels(conn)
+            conn.tts = new_tts
+            if callable(getattr(old_tts, "close", None)):
+                try:
+                    await old_tts.close()
+                except Exception:
+                    pass
+        else:
             conn.tts.voice = voice
+
+    seen_conns: set[int] = set()
+    for conn in list(status._conns.values()):
+        if conn is not None and id(conn) not in seen_conns:
+            seen_conns.add(id(conn))
+            await _refresh_conn_tts(conn)
     for _link, dev in list(speaker_control.speakers.values()):
-        ws_conn = getattr(dev, "conn", None) if dev else None
-        if ws_conn and getattr(ws_conn, "tts", None) is not None:
-            ws_conn.tts.voice = voice
+        conn = getattr(dev, "conn", None) if dev else None
+        if conn is not None and id(conn) not in seen_conns:
+            seen_conns.add(id(conn))
+            await _refresh_conn_tts(conn)
 
     prompts._cache.clear()
     modules._cache["at"] = 0.0
-    label = next((v["label"] for v in VOICE_PRESETS if v["id"] == voice), voice)
+    label = next((v["label"] for v in VOICE_PRESETS if v["id"] == spec), spec)
     return f"语音包已切换为：{label}（立即生效）。"
 
 
 async def _preview_tts_voice(config, value) -> dict:
     import copy
     from core.gateway.xiaoai import control as speaker_control, prompts
+    from core.utils import tts as tts_factory
 
-    voice = str((value or {}).get("voice") if isinstance(value, dict) else value or "").strip() or _current_tts_voice(config)
+    raw = str((value or {}).get("voice") if isinstance(value, dict) else value or "").strip() or _current_tts_voice(config)
+    engine, voice, spec = _parse_voice_spec(raw)
     if not speaker_control.speakers:
         raise ControlError("当前没有在线的小米音箱，请先连接音箱再试听")
     link, dev = next(iter(speaker_control.speakers.values()))
 
-    preview_cfg = copy.deepcopy(config or {})
-    sel = (preview_cfg.get("selected_module") or {}).get("TTS") or "EdgeTTS"
-    preview_cfg.setdefault("selected_module", {})["TTS"] = sel
-    preview_cfg.setdefault("TTS", {}).setdefault(sel, {"type": "edge"})
-    preview_cfg["TTS"][sel]["voice"] = voice
-    preview_cfg["TTS"][sel].pop("private_voice", None)
+    if engine == "macos_say":
+        provider = tts_factory.create_instance("macos_say", {"type": "macos_say", "voice": voice, "output_dir": "tmp/"}, True)
+        audio = await provider.text_to_speak("你好，我是本地离线语音包，以后就由我来陪你聊天。", None)
+        pcm = await asyncio.to_thread(prompts._to_pcm, audio, provider.audio_file_type, prompts.PLAY_CONFIG["sample_rate"])
+    else:
+        preview_cfg = copy.deepcopy(config or {})
+        sel = (preview_cfg.get("selected_module") or {}).get("TTS") or "EdgeTTS"
+        preview_cfg.setdefault("selected_module", {})["TTS"] = sel
+        preview_cfg.setdefault("TTS", {}).setdefault(sel, {"type": "edge"})
+        preview_cfg["TTS"][sel]["voice"] = voice
+        preview_cfg["TTS"][sel].pop("private_voice", None)
+        pcm = await prompts.speech(preview_cfg, "你好，我是新的语音包，以后就由我来陪你聊天。")
 
-    pcm = await prompts.speech(preview_cfg, "你好，我是新的语音包，以后就由我来陪你聊天。")
     if dev is not None:
         await dev.interrupt()
         dev.player.add(pcm)
     else:
         await link.play(pcm)
-    label = next((v["label"] for v in VOICE_PRESETS if v["id"] == voice), voice)
+    label = next((v["label"] for v in VOICE_PRESETS if v["id"] == spec), spec)
     return {"message": f"正在音箱试听：{label}"}
 
 _AGENT_ID_RE = None
@@ -596,7 +640,7 @@ async def settings_action(config, action, value) -> dict:
     if action == "test_agent":
         return await _test_agent(config, value)
     if action == "set_tts_voice":
-        return {"message": _set_tts_voice(config, value)}
+        return {"message": await _set_tts_voice(config, value)}
     if action == "preview_tts_voice":
         return await _preview_tts_voice(config, value)
     if action == "set_default_agent":

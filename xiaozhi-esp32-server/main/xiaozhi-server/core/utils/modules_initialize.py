@@ -102,9 +102,18 @@ def initialize_modules(
 def initialize_tts(config):
     from core.gateway import settings
 
+    override_engine = str(settings.get("tts_engine") or "").strip()
+    override_voice = str(settings.get("tts_voice") or "").strip()
+    if override_engine == "macos_say":
+        tts_config = {"type": "macos_say", "voice": override_voice or "Tingting", "output_dir": "tmp/"}
+        return tts.create_instance(
+            "macos_say",
+            tts_config,
+            str(config.get("delete_audio", True)).lower() in ("true", "1", "yes"),
+        )
+
     select_tts_module = config["selected_module"]["TTS"]
     tts_config = config["TTS"][select_tts_module].copy()
-    override_voice = str(settings.get("tts_voice") or "").strip()
     if override_voice:
         tts_config["voice"] = override_voice
         tts_config.pop("private_voice", None)
