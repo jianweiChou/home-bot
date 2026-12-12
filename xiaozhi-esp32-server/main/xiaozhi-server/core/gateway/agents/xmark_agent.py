@@ -11,6 +11,7 @@
       device_name: 客厅音箱
       timeout_seconds: 15
 """
+import json
 import httpx
 
 from core.gateway.agent import Agent
@@ -18,7 +19,7 @@ from core.gateway.agent_session import AgentSession, Done, Error, ErrorKind, Tex
 
 
 class XMarkSession(AgentSession):
-    """每次对话直接向 xmark-server 发送同步 HTTP 请求并播报 reply。"""
+    """每次对话向 xmark-server 发送请求：优先 SSE 流式边收边播报，自动兼容普通 JSON 响应。"""
 
     def __init__(self, conn, transport=None):
         self.conn = conn
@@ -48,7 +49,10 @@ class XMarkSession(AgentSession):
         device_id = str(headers_in.get("device-id") or getattr(self.conn, "device_id", "") or "zongzhu-speaker")
         device_name = str(cfg.get("device_name") or headers_in.get("device-name") or "客厅音箱").strip()
 
-        req_headers = {"Content-Type": "application/json"}
+        req_headers = {
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream, application/json",
+        }
         if secret:
             req_headers["X-Webhook-Secret"] = secret
 
@@ -65,7 +69,63 @@ class XMarkSession(AgentSession):
                 trust_env=False,
                 transport=self._transport,
             ) as client:
-                resp = await client.post(url, json=payload, headers=req_headers)
+                async with client.stream("POST", url, json=payload, headers=req_headers) as resp:
+                    if resp.status_code == 401:
+                        yield Error(ErrorKind.AUTH, "unauthorized", voice="物品管家接口密钥不对，请检查配置。")
+                        return
+                    if resp.status_code >= 400:
+                        yield Error(
+                            ErrorKind.SERVER,
+                            f"HTTP {resp.status_code}",
+                            voice="物品管家服务返回异常，请稍后再试。",
+                        )
+                        return
+
+                    content_type = (resp.headers.get("content-type") or "").lower()
+                    if "text/event-stream" in content_type:
+                        yielded_any = False
+                        current_event = "message"
+                        async for raw_line in resp.aiter_lines():
+                            line = raw_line.strip()
+                            if not line:
+                                current_event = "message"
+                                continue
+                            if line.startswith("event:"):
+                                current_event = line[6:].strip()
+                                continue
+                            if not line.startswith("data:"):
+                                continue
+                            data_str = line[5:].strip()
+                            if not data_str:
+                                continue
+                            try:
+                                evt_data = json.loads(data_str)
+                            except Exception:  # noqa: BLE001
+                                continue
+
+                            if current_event == "delta":
+                                chunk = str(evt_data.get("text") or "") if isinstance(evt_data, dict) else ""
+                                if chunk:
+                                    yielded_any = True
+                                    yield TextDelta(chunk)
+                            elif current_event == "error":
+                                msg = str(evt_data.get("message") or "stream error") if isinstance(evt_data, dict) else "stream error"
+                                yield Error(ErrorKind.SERVER, msg, voice="物品管家服务返回异常，请稍后再试。")
+                                return
+                            elif current_event == "done":
+                                if not yielded_any and isinstance(evt_data, dict):
+                                    fallback = str(evt_data.get("reply") or "").strip()
+                                    if fallback:
+                                        yielded_any = True
+                                        yield TextDelta(fallback)
+                                break
+
+                        if not yielded_any:
+                            yield TextDelta("已处理完成。")
+                        yield Done()
+                        return
+
+                    body_bytes = await resp.aread()
         except httpx.TimeoutException:
             yield Error(ErrorKind.TIMEOUT, "xmark timeout", voice="物品管家响应超时了，请稍后再试。")
             return
@@ -77,19 +137,8 @@ class XMarkSession(AgentSession):
             )
             return
 
-        if resp.status_code == 401:
-            yield Error(ErrorKind.AUTH, "unauthorized", voice="物品管家接口密钥不对，请检查配置。")
-            return
-        if resp.status_code >= 400:
-            yield Error(
-                ErrorKind.SERVER,
-                f"HTTP {resp.status_code}",
-                voice="物品管家服务返回异常，请稍后再试。",
-            )
-            return
-
         try:
-            data = resp.json()
+            data = json.loads(body_bytes.decode("utf-8"))
         except Exception:  # noqa: BLE001
             yield Error(ErrorKind.SERVER, "invalid json", voice="物品管家返回格式异常，请稍后再试。")
             return

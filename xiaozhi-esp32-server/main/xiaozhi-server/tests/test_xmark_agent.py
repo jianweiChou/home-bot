@@ -60,6 +60,24 @@ class XMarkAgentTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(events[0], Error)
         self.assertEqual(events[0].kind, ErrorKind.AUTH)
 
+    async def test_session_streams_sse_deltas(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.assertIn("text/event-stream", request.headers.get("Accept", ""))
+            sse = (
+                'event: delta\ndata: {"text": "客厅里"}\n\n'
+                'event: delta\ndata: {"text": "有一袋南瓜脆。"}\n\n'
+                'event: done\ndata: {"ok": true, "reply": "客厅里有一袋南瓜脆。"}\n\n'
+            )
+            return httpx.Response(200, text=sse, headers={"Content-Type": "text/event-stream"})
+
+        conn = SimpleNamespace(
+            config={"xmark": {"enabled": True, "webhook_url": "http://127.0.0.1:3000/api/v1/xiaoai/webhook"}},
+            headers={},
+        )
+        session = XMarkSession(conn, transport=httpx.MockTransport(handler))
+        events = [ev async for ev in session.send("晚上吃什么零食")]
+        self.assertEqual(events, [TextDelta("客厅里"), TextDelta("有一袋南瓜脆。"), Done()])
+
 
 if __name__ == "__main__":
     unittest.main()
