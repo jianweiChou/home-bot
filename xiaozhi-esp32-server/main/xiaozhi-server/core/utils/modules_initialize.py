@@ -100,7 +100,19 @@ def initialize_modules(
 
 
 def initialize_tts(config):
-    from core.gateway import settings
+    from core.gateway import settings, voices_store
+
+    pack_id = str(settings.get("tts_pack_id") or "").strip()
+    if pack_id:
+        try:
+            tts_type, tts_config = voices_store.build_tts_config(pack_id, config)
+            return tts.create_instance(
+                tts_type,
+                tts_config,
+                str(config.get("delete_audio", True)).lower() in ("true", "1", "yes"),
+            )
+        except voices_store.VoicePackError:
+            pass
 
     override_engine = str(settings.get("tts_engine") or "").strip()
     override_voice = str(settings.get("tts_voice") or "").strip()

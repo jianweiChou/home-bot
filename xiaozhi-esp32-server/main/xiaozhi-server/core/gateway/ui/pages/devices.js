@@ -1,6 +1,7 @@
 import {
   act, ago, built, canControl, clock, esc, joinWords, keepTyping, kv, mb, state, toast,
 } from "../api.js";
+import { openModal } from "../components/modal.js";
 
 const SIGNAL = { strong: "强", medium: "中", weak: "弱" };
 const PLAY = { idle: "没在放", playing: "在放", paused: "暂停" };
@@ -12,6 +13,94 @@ const slider = (label, action, dev, value, off) => `<label>${label}</label>
 
 let uploadFor = "";
 
+function openVoicePackModal(pack = null) {
+  const isEdit = Boolean(pack);
+  const engine = pack?.engine || "doubao_v3";
+  openModal({
+    title: isEdit ? `编辑语音包 · ${pack.label}` : "新增自定义语音包",
+    submitText: isEdit ? "保存修改" : "录入并保存",
+    bodyHtml: `<div class="form">
+      <label>语音包 ID（英文标识）
+        <input name="id" value="${esc(pack?.id || "")}" ${isEdit ? "readonly" : ""} placeholder="如 doubao_taoyao" required>
+      </label>
+      <label>显示名称
+        <input name="label" value="${esc(pack?.label || "")}" placeholder="如 豆包 3.0 · 桃夭女声" required>
+      </label>
+      <label>TTS 引擎
+        <select name="engine" id="vp-engine">
+          <option value="doubao_v3" ${engine === "doubao_v3" ? "selected" : ""}>豆包语音合成 3.0（新版 API Key）</option>
+          <option value="huoshan_double_stream" ${engine === "huoshan_double_stream" ? "selected" : ""}>火山双向流式（旧版 APP ID）</option>
+          <option value="edge" ${engine === "edge" ? "selected" : ""}>微软 EdgeTTS</option>
+          <option value="macos_say" ${engine === "macos_say" ? "selected" : ""}>Mac 本地离线</option>
+        </select>
+      </label>
+      <label>音色 ID（voice_id）
+        <input name="voice" value="${esc(pack?.voice || "")}" placeholder="如 zh_female_vv_uranus_bigtts" required>
+      </label>
+      <div data-vp-group="doubao_v3" style="display:contents">
+        <label>模型 ID（model_id）
+          <input name="model_id" value="${esc(pack?.model_id || "doubao-seed-tts-3.0")}" placeholder="doubao-seed-tts-3.0">
+        </label>
+        <label>API Key（X-Api-Key）
+          <input name="api_key" type="password" autocomplete="off"
+            placeholder="${pack?.has_api_key ? `已设置 (${esc(pack.api_key_masked)})，留空保持不变` : "填写火山豆包控制台 API Key"}">
+        </label>
+        <label style="grid-column:1 / -1">接口地址（可选，默认北京节点）
+          <input name="endpoint" value="${esc(pack?.endpoint || "")}" placeholder="https://voice.cn-beijing.volces.com/api/v3/text-to-speech/{voice_id}/streaming">
+        </label>
+      </div>
+      <div data-vp-group="huoshan_double_stream" style="display:contents">
+        <label>APP ID
+          <input name="app_id" value="${esc(pack?.app_id || "")}" placeholder="如 6684251281">
+        </label>
+        <label>Access Token
+          <input name="access_token" type="password" autocomplete="off"
+            placeholder="${pack?.has_access_token ? `已设置 (${esc(pack.access_token_masked)})，留空保持不变` : "填写 Access Token"}">
+        </label>
+        <label>Resource ID
+          <input name="resource_id" value="${esc(pack?.resource_id || "volc.service_type.10029")}" placeholder="volc.service_type.10029">
+        </label>
+        <label>WebSocket 地址
+          <input name="ws_url" value="${esc(pack?.ws_url || "wss://openspeech.bytedance.com/api/v3/tts/bidirection")}">
+        </label>
+      </div>
+    </div>`,
+    onSubmit: async form => {
+      const fd = new FormData(form);
+      const id = String(fd.get("id") || "").trim();
+      const eng = String(fd.get("engine") || "doubao_v3").trim();
+      const voice = String(fd.get("voice") || "").trim();
+      if (!id || !voice) {
+        toast("请填写语音包 ID 和音色 ID", true);
+        return false;
+      }
+      const payload = {
+        id,
+        label: String(fd.get("label") || "").trim() || id,
+        engine: eng,
+        voice,
+        model_id: String(fd.get("model_id") || "").trim(),
+        api_key: String(fd.get("api_key") || "").trim(),
+        endpoint: String(fd.get("endpoint") || "").trim(),
+        app_id: String(fd.get("app_id") || "").trim(),
+        access_token: String(fd.get("access_token") || "").trim(),
+        resource_id: String(fd.get("resource_id") || "").trim(),
+        ws_url: String(fd.get("ws_url") || "").trim(),
+      };
+      const res = await act("set_voice_pack", "", payload);
+      return Boolean(res);
+    },
+  });
+  const syncGroups = () => {
+    const sel = document.getElementById("vp-engine")?.value || engine;
+    document.querySelectorAll("[data-vp-group]").forEach(el => {
+      el.style.display = el.dataset.vpGroup === sel ? "contents" : "none";
+    });
+  };
+  syncGroups();
+  document.getElementById("vp-engine")?.addEventListener("change", syncGroups);
+}
+
 export function initDevices() {
   document.addEventListener("change", e => {
     if (e.target.id === "tts-preset") {
@@ -21,6 +110,24 @@ export function initDevices() {
   });
 
   document.addEventListener("click", e => {
+    if (e.target.closest("button[data-vp-new]")) {
+      openVoicePackModal(null);
+      return;
+    }
+    const vpEdit = e.target.closest("button[data-vp-edit]");
+    if (vpEdit) {
+      const pack = (state.data?.settings?.voice_packs || []).find(x => x.id === vpEdit.dataset.vpEdit);
+      if (pack) openVoicePackModal(pack);
+      return;
+    }
+    const vpDel = e.target.closest("button[data-vp-del]");
+    if (vpDel) {
+      return act("delete_voice_pack", "", { id: vpDel.dataset.vpDel }, `删除语音包 ${vpDel.dataset.vpDel}？`);
+    }
+    const vpUse = e.target.closest("button[data-vp-use]");
+    if (vpUse) {
+      return act("set_tts_voice", "", { voice: `pack:${vpUse.dataset.vpUse}` });
+    }
     const ttsSave = e.target.closest("button[data-tts-save]");
     if (ttsSave) {
       const voice = (document.getElementById("tts-custom")?.value || document.getElementById("tts-preset")?.value || "").trim();
@@ -322,21 +429,27 @@ function releasesCard() {
 function voiceCard() {
   const st = state.data.settings || {};
   const presets = st.voice_presets || [];
+  const packs = st.voice_packs || [];
   const current = st.tts_voice || "zh-CN-XiaoxiaoNeural";
   const on = canControl();
   const hasSpeaker = (state.data.boards || []).some(b => b.bridge && b.online);
 
   return `<div class="card device">
-    <h3>语音包（TTS 音色）</h3>
-    <div class="sub">切换音箱和硬件设备的播报声音，保存后立即生效，无需重启</div>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+      <div>
+        <h3>语音包（TTS 音色）</h3>
+        <div class="sub">切换音箱播报声音，支持自定义豆包 3.0 / 火山流式等语音包，保存后立即生效</div>
+      </div>
+      ${on ? `<button class="btn primary" data-vp-new="1">+ 新增语音包</button>` : ""}
+    </div>
     ${on ? `<div class="form">
-      <label>常用语音包
+      <label>选择语音包
         <select id="tts-preset" data-keep>
           ${presets.map(v => `<option value="${esc(v.id)}" ${current === v.id ? "selected" : ""}>${esc(v.label)}</option>`).join("")}
           ${presets.some(v => v.id === current) ? "" : `<option value="${esc(current)}" selected>自定义 (${esc(current)})</option>`}
         </select>
       </label>
-      <label>音色 ID（可手填任意 EdgeTTS 音色）
+      <label>音色 ID / 规格（支持 pack:ID、macos:音色 或 EdgeTTS）
         <input id="tts-custom" data-keep value="${esc(current)}" placeholder="zh-CN-XiaoxiaoNeural">
       </label>
     </div>
@@ -344,6 +457,28 @@ function voiceCard() {
       <button class="btn primary" data-tts-save="1">保存语音包</button>
       <button class="btn" data-tts-preview="1" ${hasSpeaker ? "" : "disabled"}>音箱试听</button>
     </div>` : `<p class="note">当前音色：<code>${esc(current)}</code></p>`}
+    ${packs.length ? `<div class="tablewrap" style="margin-top:14px"><table>
+      <thead><tr><th>语音包</th><th>引擎</th><th>音色 ID</th><th>凭证状态</th><th>操作</th></tr></thead>
+      <tbody>${packs.map(p => {
+        const active = current === p.spec;
+        const cred = p.engine === "doubao_v3"
+          ? (p.has_api_key ? `API Key: ${esc(p.api_key_masked)}` : "未设 Key")
+          : p.engine === "huoshan_double_stream"
+            ? (p.has_access_token ? `APP ID: ${esc(p.app_id)}` : "未设 Token")
+            : "内置免密";
+        return `<tr>
+          <td><strong>${esc(p.label)}</strong><div class="sub"><code>${esc(p.id)}</code> ${active ? '<span class="pill ok">当前使用</span>' : ""}</div></td>
+          <td>${esc(p.engine_label)}</td>
+          <td><code>${esc(p.voice)}</code></td>
+          <td>${cred}</td>
+          <td style="white-space:nowrap">
+            ${on ? `<button class="btn" data-vp-use="${esc(p.id)}" ${active ? "disabled" : ""}>${active ? "已启用" : "启用"}</button>
+            <button class="btn" data-vp-edit="${esc(p.id)}">编辑</button>
+            <button class="btn danger" data-vp-del="${esc(p.id)}">删除</button>` : "—"}
+          </td>
+        </tr>`;
+      }).join("")}</tbody>
+    </table></div>` : ""}
   </div>`;
 }
 
