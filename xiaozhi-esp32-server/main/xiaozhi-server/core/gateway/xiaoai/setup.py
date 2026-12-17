@@ -27,7 +27,7 @@ from core.gateway.xiaoai import control as speaker_control, flash, flash_job, in
 TAG = __name__
 logger = setup_logging()
 
-ACTIONS = {"speaker_enable", "speaker_model_download", "speaker_install", "speaker_forget_key"}
+ACTIONS = {"speaker_enable", "speaker_model_download", "speaker_install", "speaker_set_server_ssh", "speaker_forget_key"}
 # 和 deploy/docker/zongzhu_docker.py、docs/GUIDE.md 用的同一个压缩包
 KWS_ZIP = "https://github.com/coderzc/open-xiaoai-bridge/releases/download/vad-kws-asr-models/models.zip"
 KWS_FILES = ("encoder.onnx", "decoder.onnx", "joiner.onnx", "tokens.txt", "bpe.model")
@@ -102,7 +102,7 @@ def server_url(config, speaker_host="") -> str:
     host = None
     if not in_docker():
         host = _route_ip(speaker_host) if speaker_host else None
-        host = host or _configured_host(config) or _route_ip("8.8.8.8")
+        host = host or _route_ip("8.8.8.8") or _configured_host(config)
     else:
         host = _configured_host(config)
     return f"ws://{host}:{port}" if host else ""
@@ -242,6 +242,14 @@ async def act(config, action, value) -> dict:
         raise ControlError(str(e)) from None
     if flash_job.job["state"] == "running":
         raise ControlError("上面正在刷补丁固件：等它做完，拔掉音箱电源再插上、等小爱开机出声后再装")
+    if action == "speaker_set_server_ssh":
+        try:
+            conn = await install.connect(host, password)
+            async with conn:
+                saved = await install.update_server_url(conn, url)
+        except install.InstallError as e:
+            raise ControlError(str(e)) from None
+        return {"message": f"已通过 SSH 将 {host} 的推送地址改为 {saved}，Client 正在重启。"}
     if await asyncio.to_thread(flash.in_burn_mode):
         raise ControlError("音箱还停在刷机模式（这台电脑的 USB 上能看到它），连不上：拔掉音箱电源，等 3 秒再插上，"
                            "等小爱开机出声（约 1 分钟）后再点「装到音箱上」")

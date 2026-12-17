@@ -13,8 +13,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Optional
 
+from core.gateway import phrases
 from core.gateway.skills.music import SINGERS
-from core.handle import grokBotPhrases as phrases
 
 PUNCT = re.compile(r"[\s，。！？、,.!?~～:：…]+")
 POLITE = re.compile(r"^(?:请|麻烦你|麻烦|帮我|帮忙|给我|你|就|嗯|呃|那就|那|然后|再给我|再|先|赶紧|快点|马上|现在|可以|能不能|好的|好|还是)+")
@@ -359,7 +359,7 @@ async def handle_local_command(conn, text) -> bool:
     config = conn.config.get("local_music", {})
     if not config.get("enabled"):
         return False
-    from core.handle.grokBotHandle import extract_command, strip_wake_phrase, wake_options
+    from core.gateway.wake_phrase import extract_command, strip_wake_phrase, wake_options
     from core.gateway.skills.music.player import MusicError, get_music
 
     command = extract_command(text)

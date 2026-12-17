@@ -14,6 +14,7 @@ INFO_SCRIPT = "; ".join([
     'echo "sn=$(micocfg_sn 2>/dev/null)"',
     'echo "mac=$(micocfg_mac 2>/dev/null)"',
     'echo "boot=$(fw_env -g boot_part 2>/dev/null)"',
+    'echo "server=$(cat /data/open-xiaoai/server.txt 2>/dev/null)"',
     # "\toption ROM '1.62.2'" -> "rom=1.62.2"
     "awk -F\"'\" '/option (ROM|CHANNEL|HARDWARE) /{split($1, a, \" \"); print tolower(a[2]) \"=\" $2}' "
     "/usr/share/mico/version 2>/dev/null",
@@ -40,7 +41,7 @@ def parse(stdout):
                 info["volume"] = play["volume"]
             if play.get("status") in PLAY_STATES:
                 info["play"] = PLAY_STATES[play["status"]]
-        elif key in ("model", "sn", "mac", "boot", "rom", "channel", "hardware"):
+        elif key in ("model", "sn", "mac", "boot", "rom", "channel", "hardware", "server"):
             info[key] = value
     return info
 

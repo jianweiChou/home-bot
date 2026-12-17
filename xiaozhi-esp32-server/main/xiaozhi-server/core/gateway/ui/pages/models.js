@@ -90,7 +90,7 @@ export function renderModels() {
   const on = canControl();
 
   const bar = `<div class="bar">
-    <span class="sub">共 ${models.length} 个已纳管模型（可用于飞轮巡检等下拉选择）</span>
+    <span class="sub">共 ${models.length} 个已纳管模型（可用于创建大模型智能体或飞轮巡检）</span>
     ${on ? `<button class="btn primary" data-model-new="1">+ 新增模型</button>` : ""}
   </div>`;
 
@@ -118,7 +118,7 @@ export function renderModels() {
         ${on ? `<div class="actions">
           <button class="btn sm" data-model-test="${id}">测试</button>
           <button class="btn sm" data-model-edit="${id}">编辑</button>
-          ${m.source === "gateway" ? `<button class="btn sm danger" data-model-del="${id}">删除</button>` : ""}
+          ${!m.is_default ? `<button class="btn sm danger" data-model-del="${id}">删除</button>` : ""}
         </div>` : "—"}
       </td>
     </tr>`;

@@ -1,25 +1,13 @@
 """G17：网关页面总览上的"模块"：每个技能和 AI 开没开、能不能用。只看，不启动任何东西。
 
 state：ok 能用；warn 开着但现在没在运行（用到时会自己启动）或有小问题；bad 开着但用不了，要处理；
-off 没开。查一次要连 go-music-dl 的网页、读 Bot 的配置文件这些，结果存 CACHE_SECONDS 秒。
+off 没开。查一次要连 go-music-dl 的网页、读模块配置这些，结果存 CACHE_SECONDS 秒。
 不显示 Key、token、Webhook 地址。
 """
-import json
 import time
-from pathlib import Path
 
 CACHE_SECONDS = 10
 _cache = {"at": 0.0, "modules": []}
-
-
-def _ago(seconds):
-    if seconds < 60:
-        return f"{int(seconds)} 秒前"
-    if seconds < 3600:
-        return f"{int(seconds // 60)} 分钟前"
-    if seconds < 86400:
-        return f"{int(seconds // 3600)} 小时前"
-    return f"{int(seconds // 86400)} 天前"
 
 
 def _module(name, kind, state, detail):
@@ -43,37 +31,6 @@ def _music(config):
         return _module("本机点歌", "本机技能", "ok", "go-music-dl、mpv 在运行")
     return _module("本机点歌", "本机技能", "warn",
                    (f"{'、'.join(running)} 在运行，" if running else "") + "其余没在运行（有人点歌时自动启动）")
-
-
-def _grok(config, now):
-    from core.gateway import AGENTS
-
-    agent = AGENTS.get("grok_bot")
-    name = agent.label(config) if agent else "Grok Bot"
-    bot = config.get("grok_bot") or {}
-    if not bot.get("enabled"):
-        return _module(name, "AI（Webhook）", "off", "没开")
-    try:
-        webhook = json.loads(Path(bot.get("config_file", "")).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return _module(name, "AI（Webhook）", "bad", "读不到 Bot 的配置文件（grok_bot.config_file）")
-    if not webhook.get("url") or not webhook.get("token"):
-        return _module(name, "AI（Webhook）", "bad", "Bot 的配置文件里缺 Webhook 地址或 token")
-    reply_dir = Path(webhook.get("reply_dir") or "")
-    if not webhook.get("reply_dir"):
-        return _module(name, "AI（Webhook）", "ok", "能提交；没配回传目录，回复只在 Grok 对话里")
-    if not reply_dir.is_dir():
-        return _module(name, "AI（Webhook）", "warn", "回传目录还没有（第一次提交时建）")
-    replies = [p for p in reply_dir.glob("ESP32-*.json")
-               if not p.name.endswith((".pending.json", ".sent.json")) and ".more-" not in p.name]
-    # 还在等的：提交后 reply_wait_seconds 以内（和板子显示等待用的同一个时限）；更早的没等到，不算
-    from core.handle.grokBotReply import REPLY_WAIT_SECONDS
-
-    wait = webhook.get("reply_wait_seconds", REPLY_WAIT_SECONDS)
-    waiting = sum(1 for p in reply_dir.glob("ESP32-*.pending.json") if 0 <= now - p.stat().st_mtime < wait)
-    last = max((p.stat().st_mtime for p in replies), default=None)
-    detail = f"上次回复 {_ago(now - last)}" if last else "还没收到过回复"
-    return _module(name, "AI（Webhook）", "ok", detail + (f" · {waiting} 个请求等回复" if waiting else ""))
 
 
 def _speaker(config):
@@ -114,12 +71,28 @@ def _selected(config, kind, label):
 
 def _dynamic_agents(config):
     from core import gateway
+    from core.gateway import models_store
+    from core.gateway.agents.llm_agent import LLMAgent
     from core.gateway.agents.webhook_agent import WebhookAgent
 
     gateway.sync_dynamic_agents()
     result = []
     for agent_id, agent in gateway.AGENTS.items():
-        if agent_id in ("grok_bot", "xmark") or not isinstance(agent, WebhookAgent):
+        if agent_id == "xmark":
+            continue
+        if isinstance(agent, LLMAgent):
+            cfg = agent.resolve_config(config)
+            title = cfg["title"] or agent_id
+            if not cfg["enabled"]:
+                result.append(_module(title, f"智能体（{agent_id}）", "off", "没开"))
+                continue
+            model = models_store.resolve_model(config, cfg["model_id"])
+            if not model:
+                result.append(_module(title, f"智能体（{agent_id}）", "bad", "关联的模型不可用或缺少 API Key（可在「模型」页检查）"))
+            else:
+                result.append(_module(title, f"智能体（{agent_id}）", "ok", f"模型 {model['title']} · 上下文 {cfg['history_turns']} 轮"))
+            continue
+        if not isinstance(agent, WebhookAgent):
             continue
         cfg = agent.resolve_config(config)
         title = cfg["title"] or agent_id
@@ -135,9 +108,8 @@ def _dynamic_agents(config):
 
 def collect(config, now=None) -> list:
     """All modules, checked now (blocking: a few local HTTP and file checks)."""
-    now = time.time() if now is None else now
     result = []
-    for check in (_music, lambda c: _grok(c, now), _xmark, _speaker):
+    for check in (_music, _xmark, _speaker):
         try:
             result.append(check(config))
         except Exception as e:  # a broken check must not break the page

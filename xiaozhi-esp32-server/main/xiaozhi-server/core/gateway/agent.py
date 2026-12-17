@@ -22,8 +22,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Optional
 
+from core.gateway import phrases
 from core.gateway.agent_session import Activity, AgentSession, Done, Error, ErrorKind, TextDelta
-from core.handle import grokBotPhrases as phrases
 
 HANDING_OVER = "handing_over"
 WAITING_FOR_REPLY = "waiting_for_reply"
@@ -163,7 +163,7 @@ def _finish_stream_tts(conn, full_text: str) -> None:
 
 async def hand_over(conn, agent, text) -> bool:
     """True when the AI took the sentence (or it was only the wake word again)."""
-    from core.handle.grokBotHandle import extract_command, strip_wake_phrase, wake_options
+    from core.gateway.wake_phrase import extract_command, strip_wake_phrase, wake_options
 
     command = extract_command(text)
     if not agent.enabled(conn.config) or command is None:

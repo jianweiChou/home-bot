@@ -1,4 +1,4 @@
-import { act, canControl, clock, duration, esc, state } from "../api.js";
+import { act, canControl, clock, esc, state } from "../api.js";
 
 const TAG_FILTERS = [
   ["all", "全部"],
@@ -166,26 +166,4 @@ export function renderLog() {
     renderToolbar();
     renderTable();
   }
-}
-
-export function renderTasks() {
-  const el = document.getElementById("tasks");
-  const t = state.data?.tasks;
-  if (!t) {
-    el.innerHTML = `<div class="card empty">没开 Grok Bot，或者它的配置里没有回传目录：异步任务只在开启回传目录时显示。</div>`;
-    return;
-  }
-  const now = Date.now() / 1000;
-  const card = (x, extra) => `<div class="card">
-      <h3>${esc(x.question || "（这条没记下问的话）")}</h3>
-      <div class="sub">${esc(x.board)} · ${clock(x.created)} 交出 · ${extra}</div>
-      ${x.reply ? `<div class="reply"><span class="who">Bot</span>${esc(x.reply)}</div>` : ""}
-    </div>`;
-  const section = (title, items, extra, empty) => `<h2>${title} <small>${items.length}</small></h2>
-    ${items.length ? `<div class="grid">${items.map(x => card(x, extra(x))).join("")}</div>` : `<p class="note">${empty}</p>`}`;
-  el.innerHTML =
-    section("进行中", t.running, x => `已等 ${duration(Math.max(0, Math.round(now - x.created)))}`, "没有在等的。") +
-    section("等着念", t.report, x => `回复 ${clock(x.replied)} 到`, "没有。") +
-    section("念过了", t.done, x => x.replied ? `用了 ${duration(Math.max(0, Math.round(x.replied - x.created)))}` : "已念", "最近 24 小时还没有。") +
-    (t.timeout.length ? section("没等到回复", t.timeout, () => "超过等待时间（一天内晚到的回复照样念）", "") : "");
 }

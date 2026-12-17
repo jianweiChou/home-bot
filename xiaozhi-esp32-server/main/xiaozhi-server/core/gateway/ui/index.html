@@ -55,12 +55,12 @@
 
     <section data-page="models" hidden>
       <h1>模型管理</h1>
-      <p class="lead">统一纳管所有 OpenAI 兼容大模型，供飞轮巡检等模块下拉选用（API Key 仅后端保存，页面不回显）。</p>
+      <p class="lead">统一纳管所有 OpenAI 兼容大模型，供「智能体」页创建大模型智能体或飞轮巡检选用（API Key 仅后端保存，页面不回显）。</p>
       <div class="devices" id="models"></div>
     </section>
 
     <section data-page="conversations" hidden>
-      <h1>对话与任务</h1>
+      <h1>对话记录</h1>
       <p class="lead">按智能体隔离或全局流水查看持久化对话、自动异常标签、人工 👍/👎 标记与一键导出。</p>
       <div class="chips" id="conv-toolbar" style="align-items:center"></div>
       <div class="chips" id="chips"></div>
@@ -68,8 +68,6 @@
         <thead><tr><th>时间</th><th>设备</th><th>对话内容与回复</th><th>归属 / 标签</th><th>耗时 / 遥测</th><th>反馈</th></tr></thead>
         <tbody id="log"></tbody>
       </table></div>
-      <h2 style="margin-top:28px">转交任务（异步）</h2>
-      <div id="tasks"></div>
     </section>
 
     <section data-page="flywheel" hidden>

@@ -223,5 +223,30 @@ class TtsVoiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(closed, [True])
 
 
+class SpeakerSetServerTest(unittest.IsolatedAsyncioTestCase):
+    async def test_speaker_set_server_validates_and_writes_server_txt(self):
+        from core.gateway.xiaoai import control as speaker_control
+
+        cmds = []
+
+        class _FakeLink:
+            async def call(self, method, command, timeout=10):
+                cmds.append((method, command))
+                if command.startswith("cat "):
+                    return {"exit_code": 0, "stdout": "ws://192.168.31.200:4399\n"}
+                return {"exit_code": 0, "stdout": ""}
+
+        speaker_control.speakers["xiaoai-192.168.31.41"] = (_FakeLink(), SimpleNamespace())
+        self.addCleanup(speaker_control.speakers.pop, "xiaoai-192.168.31.41", None)
+
+        with self.assertRaises(control.ControlError):
+            await speaker_control.act({}, "xiaoai-192.168.31.41", "speaker_set_server", "http://bad-url")
+
+        res = await speaker_control.act({}, "xiaoai-192.168.31.41", "speaker_set_server", "ws://192.168.31.200:4399")
+        self.assertIn("ws://192.168.31.200:4399", res["message"])
+        self.assertTrue(any("server.txt" in c[1] and "ws://192.168.31.200:4399" in c[1] for c in cmds))
+        self.assertTrue(any("killall client" in c[1] for c in cmds))
+
+
 if __name__ == "__main__":
     unittest.main()

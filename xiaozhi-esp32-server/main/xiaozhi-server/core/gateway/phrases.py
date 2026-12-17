@@ -1,11 +1,11 @@
-"""Fixed Bot prompts are synthesized once and replayed from memory.
+"""通用固定短语 TTS 内存预合成与快速播报模块。
 
 EdgeTTS needs about 2s even for a short phrase; a cached phrase starts at once.
 """
 import asyncio
 import uuid
 
-ACK = "好的，正在交给 Bot。"
+ACK = "好的，正在交给智能体。"
 HERE = "我在。"
 PHRASES = (ACK, HERE)
 
@@ -15,7 +15,7 @@ _cache = {}
 _warming = set()
 
 
-def _key(conn, text):
+def _key(conn, text: str):
     tts = conn.tts
     return type(tts).__name__, getattr(tts, "voice", None), getattr(conn, "sample_rate", None), text
 
@@ -46,7 +46,7 @@ async def warm(conn, texts=PHRASES):
             _warming.discard(key)
 
 
-async def speak(conn, text, send_start=False):
+async def speak(conn, text: str, send_start: bool = False) -> bool:
     """Play a fixed phrase; returns False (and plays nothing) when it is not cached yet.
 
     Without send_start the caller has already sent tts start (send_stt_message

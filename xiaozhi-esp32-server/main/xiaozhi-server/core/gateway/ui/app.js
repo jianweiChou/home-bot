@@ -1,6 +1,6 @@
 import { act, canControl, login, renderLogin, state } from "./api.js";
 import { renderAgents, initAgents } from "./pages/agents.js";
-import { initConversations, renderLog, renderTasks } from "./pages/conversations.js";
+import { initConversations, renderLog } from "./pages/conversations.js";
 import { initDevices, renderDevices, renderMusic } from "./pages/devices.js";
 import { initFlywheel, renderFlywheel } from "./pages/flywheel.js";
 import { initModels, renderModels } from "./pages/models.js";
@@ -11,7 +11,7 @@ const PAGES = [
   ["devices", "▣", "设备"],
   ["agents", "✦", "智能体"],
   ["models", "❖", "模型"],
-  ["conversations", "☰", "对话与任务"],
+  ["conversations", "☰", "对话记录"],
   ["flywheel", "⟳", "飞轮与规则"],
 ];
 
@@ -23,12 +23,11 @@ function show(id) {
 
 function renderNav() {
   const n = state.data ? state.data.recent.length : 0;
-  const t = state.data && state.data.tasks ? state.data.tasks.running.length + state.data.tasks.report.length : 0;
   for (const target of ["nav", "mnav"]) {
     const current = document.querySelector(`#${target} [aria-current="true"]`)?.dataset.go;
     document.getElementById(target).innerHTML = PAGES.map(([id, icon, name]) =>
       `<button data-go="${id}" aria-current="${id === current}">${target === "nav" ? icon + " " : ""}${name}`
-      + `${id === "conversations" && (n + t) && target === "nav" ? `<span class="count">${n + t}</span>` : ""}</button>`).join("");
+      + `${id === "conversations" && n && target === "nav" ? `<span class="count">${n}</span>` : ""}</button>`).join("");
   }
 }
 
@@ -39,7 +38,6 @@ function render() {
   renderBoards();
   renderModules();
   renderLog();
-  renderTasks();
   renderFlywheel();
   renderLogin();
   if (Date.now() > state.busyUntil && !document.querySelector("#devices input[type=range]:active, #music input[type=range]:active")) {
@@ -109,7 +107,6 @@ show(PAGES.some(p => p[0] === start) ? start : "overview");
 (async function poll() {
   await refresh();
   const speaking = state.data && (state.data.recent.some(r => r.reply && r.reply.state === "speaking")
-    || (state.data.tasks && state.data.tasks.running.length)
     || (state.data.speaker_flash && state.data.speaker_flash.job.state === "running"));
   setTimeout(poll, speaking ? 1000 : 3000);
 })();

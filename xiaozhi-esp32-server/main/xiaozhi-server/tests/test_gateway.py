@@ -20,7 +20,17 @@ def make_conn(config=None):
 
 
 class GatewayDispatchTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        from core.gateway import settings
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        patcher = mock.patch.object(settings, "PATH", Path(self.temp.name) / "gateway_settings.json")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def patch_handlers(self, music=False, bot=False):
+        gateway.register_agent(FakeAgent())
+        self.addCleanup(gateway.AGENTS.pop, "test_agent", None)
         music_mock = mock.AsyncMock(return_value=music)
         bot_mock = mock.AsyncMock(return_value=bot)
 
@@ -33,15 +43,21 @@ class GatewayDispatchTest(unittest.IsolatedAsyncioTestCase):
             self.addCleanup(patcher.stop)
         return music_mock, bot_mock
 
+    def agent_conn(self, config=None):
+        cfg = {"gateway": {"agent": "test_agent"}}
+        if config:
+            cfg.update(config)
+        return make_conn(cfg)
+
     async def test_without_config_music_runs_before_the_bot(self):
         music, bot = self.patch_handlers(music=True, bot=True)
-        self.assertTrue(await gateway.dispatch(make_conn(), "暂停"))
+        self.assertTrue(await gateway.dispatch(self.agent_conn(), "暂停"))
         music.assert_awaited_once()
         bot.assert_not_awaited()
 
     async def test_sentence_music_skips_goes_to_the_bot(self):
         music, bot = self.patch_handlers(music=False, bot=True)
-        conn = make_conn()
+        conn = self.agent_conn()
         self.assertTrue(await gateway.dispatch(conn, "帮我查天气"))
         bot.assert_awaited_once_with(conn, "帮我查天气")
 
@@ -51,7 +67,7 @@ class GatewayDispatchTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_empty_skill_list_goes_straight_to_the_bot(self):
         music, bot = self.patch_handlers(music=True, bot=True)
-        self.assertTrue(await gateway.dispatch(make_conn({"gateway": {"skills": []}}), "暂停"))
+        self.assertTrue(await gateway.dispatch(make_conn({"gateway": {"skills": [], "agent": "test_agent"}}), "暂停"))
         music.assert_not_awaited()
         bot.assert_awaited_once()
 
@@ -59,15 +75,15 @@ class GatewayDispatchTest(unittest.IsolatedAsyncioTestCase):
         # G19c 实测：唤醒后只说了"对"，被交给了 Bot
         music, bot = self.patch_handlers(bot=True)
         for text in ("嗯。", "对", "好的！"):
-            self.assertTrue(await gateway.dispatch(make_conn(), text))
+            self.assertTrue(await gateway.dispatch(self.agent_conn(), text))
         music.assert_not_awaited()
         bot.assert_not_awaited()
-        self.assertTrue(await gateway.dispatch(make_conn(), "对，就是南乐县"))  # 有内容的照常交
+        self.assertTrue(await gateway.dispatch(self.agent_conn(), "对，就是南乐县"))  # 有内容的照常交
         bot.assert_awaited_once()
 
     async def test_a_confirmation_goes_to_the_ai_after_it_asked(self):
         music, bot = self.patch_handlers(bot=True)
-        conn = make_conn()
+        conn = self.agent_conn()
         conn.gateway_last_said = (time.time(), "你说的是河南濮阳的南乐县吗？")
         self.assertTrue(await gateway.dispatch(conn, "对"))
         bot.assert_awaited_once()
@@ -81,18 +97,36 @@ class GatewayDispatchTest(unittest.IsolatedAsyncioTestCase):
     async def test_connection_without_skills_goes_straight_to_the_bot(self):
         # 小米音箱那一路设 gateway_skills = []：音乐不管它说的话，板子照旧
         music, bot = self.patch_handlers(music=True, bot=True)
-        speaker = make_conn()
+        speaker = self.agent_conn()
         speaker.gateway_skills = []
         self.assertTrue(await gateway.dispatch(speaker, "暂停"))
         music.assert_not_awaited()
         bot.assert_awaited_once()
-        self.assertTrue(await gateway.dispatch(make_conn(), "暂停"))
+        self.assertTrue(await gateway.dispatch(self.agent_conn(), "暂停"))
         music.assert_awaited_once()
 
     async def test_empty_agent_leaves_the_rest_to_upstream_chat(self):
         music, bot = self.patch_handlers(bot=True)
         self.assertFalse(await gateway.dispatch(make_conn({"gateway": {"agent": ""}}), "帮我查天气"))
+        self.assertFalse(await gateway.dispatch(make_conn({}), "帮我查天气"))
         bot.assert_not_awaited()
+
+    async def test_legacy_grok_bot_config_and_session_safely_fall_back(self):
+        music, bot = self.patch_handlers(bot=True)
+        patcher = mock.patch.object(agent_store, "PATH", Path(self.temp.name) / "agent_sessions.json")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        agent_store.put("legacy-dev", "grok_bot")
+        conn = make_conn({"grok_bot": {"enabled": True, "config_file": "missing.json"}})
+        conn.device_id = "legacy-dev"
+        self.assertFalse(await gateway.dispatch(conn, "帮我查天气"))
+        bot.assert_not_awaited()
+
+    def test_has_active_modules_tracks_skills_or_agents(self):
+        self.assertFalse(gateway.has_active_modules({}))
+        self.assertFalse(gateway.has_active_modules({"grok_bot": {"enabled": True}}))
+        self.assertTrue(gateway.has_active_modules({"local_music": {"enabled": True}}))
+        self.assertTrue(gateway.has_active_modules({"xmark": {"enabled": True, "webhook_url": "http://127.0.0.1:3000/webhook"}}))
 
     async def test_unknown_names_are_skipped_with_a_warning(self):
         music, bot = self.patch_handlers(bot=True)
@@ -176,7 +210,7 @@ class HandOverTest(unittest.IsolatedAsyncioTestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.cached = mock.AsyncMock(return_value=True)  # phrases.speak: the ack is cached
-        patcher = mock.patch("core.handle.grokBotPhrases.speak", self.cached)
+        patcher = mock.patch("core.gateway.phrases.speak", self.cached)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -408,7 +442,7 @@ class WaitingTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(gateway.AGENTS.pop, "test_agent")
         self.conn.config = {"gateway": {"skills": [], "agent": "test_agent"}}
         with mock.patch("core.gateway.waiting.watch", mock.AsyncMock()) as watch, \
-                mock.patch("core.handle.grokBotPhrases.warm", mock.AsyncMock()):
+                mock.patch("core.gateway.phrases.warm", mock.AsyncMock()):
             gateway.warm(self.conn)
             await asyncio.sleep(0)
         watch.assert_awaited_once_with(self.conn, self.agent)
@@ -435,7 +469,7 @@ class SkillCollectionTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_warm_collects_the_fixed_replies_once_per_board(self):
         warm_phrases = mock.AsyncMock()
-        with mock.patch("core.handle.grokBotPhrases.warm", warm_phrases), \
+        with mock.patch("core.gateway.phrases.warm", warm_phrases), \
                 mock.patch("core.gateway.skills.music.command.warm") as start_music:
             conn = make_conn(self.MUSIC_ON)
             gateway.warm(conn)
@@ -446,7 +480,7 @@ class SkillCollectionTest(unittest.IsolatedAsyncioTestCase):
         start_music.assert_called_once_with(conn)
 
     async def test_nothing_is_warmed_when_music_is_off(self):
-        with mock.patch("core.handle.grokBotPhrases.warm", mock.AsyncMock()) as warm_phrases, \
+        with mock.patch("core.gateway.phrases.warm", mock.AsyncMock()) as warm_phrases, \
                 mock.patch("core.gateway.skills.music.command.warm") as start_music:
             gateway.warm(make_conn({}))
             await asyncio.sleep(0)
@@ -454,10 +488,12 @@ class SkillCollectionTest(unittest.IsolatedAsyncioTestCase):
         start_music.assert_not_called()
 
     async def test_connection_without_skills_warms_only_the_ai_phrases(self):
-        with mock.patch("core.handle.grokBotPhrases.warm", mock.AsyncMock()) as warm_phrases, \
+        gateway.register_agent(FakeAgent())
+        self.addCleanup(gateway.AGENTS.pop, "test_agent", None)
+        with mock.patch("core.gateway.phrases.warm", mock.AsyncMock()) as warm_phrases, \
                 mock.patch("core.gateway.skills.music.command.warm") as start_music, \
                 mock.patch("core.gateway.skills.music.command.duck") as duck:
-            speaker = make_conn(self.MUSIC_ON)
+            speaker = make_conn(self.MUSIC_ON | {"gateway": {"agent": "test_agent"}})
             speaker.gateway_skills = []
             gateway.warm(speaker)
             gateway.on_listen(speaker)
@@ -465,6 +501,7 @@ class SkillCollectionTest(unittest.IsolatedAsyncioTestCase):
         start_music.assert_not_called()
         duck.assert_not_called()
         texts = warm_phrases.await_args.args[1] if warm_phrases.await_args else []
+        self.assertIn("好的，交给测试 AI。", texts)
         self.assertNotIn("已暂停。", texts)
 
     def test_listen_lowers_the_music(self):
@@ -478,28 +515,28 @@ class SkillCollectionTest(unittest.IsolatedAsyncioTestCase):
 class CallNameMatchTest(unittest.TestCase):
     """Cases from xiaozhi-hub-server tests/agent/test_call_names.py, with our Bot's name."""
 
-    NAMES = {"grok_bot": ["硬件"], "other": ["Grok Bot", "Grok"]}
+    NAMES = {"xmark": ["管家"], "other": ["Test Bot", "TBot"]}
 
     def test_only_the_name(self):
-        for text in ["Hi, 硬件.", "Hi, 硬件. Hi, 硬件.", "High 硬件.", "嗨 硬件", "hey，硬件！",
-                     "He 硬件.", "Heい 硬件。", "Hei 硬件", "H, 硬件.", "嘿，硬件。"]:
-            self.assertEqual(match_call_name(text, self.NAMES), ("grok_bot", ""), text)
-        self.assertEqual(match_call_name("嗨 Grok Bot", self.NAMES), ("other", ""))
+        for text in ["Hi, 管家.", "Hi, 管家. Hi, 管家.", "High 管家.", "嗨 管家", "hey，管家！",
+                     "He 管家.", "Heい 管家。", "Hei 管家", "H, 管家.", "嘿，管家。"]:
+            self.assertEqual(match_call_name(text, self.NAMES), ("xmark", ""), text)
+        self.assertEqual(match_call_name("嗨 Test Bot", self.NAMES), ("other", ""))
 
     def test_name_with_a_task(self):
-        for text, rest in [("嗨硬件帮我查天气。", "帮我查天气。"), ("嗨，硬件，今天天气怎么样？", "今天天气怎么样？"),
-                           ("hi硬件,今天天气怎么样？", "今天天气怎么样？"), ("Hi 硬件, 用 Python 写个脚本", "用 Python 写个脚本"),
-                           ("嘿，硬件，嘿，硬件，整理新闻", "整理新闻")]:
-            self.assertEqual(match_call_name(text, self.NAMES), ("grok_bot", rest), text)
+        for text, rest in [("嗨管家帮我查牛奶。", "帮我查牛奶。"), ("嗨，管家，牛奶放哪了？", "牛奶放哪了？"),
+                           ("hi管家,牛奶放哪了？", "牛奶放哪了？"), ("Hi 管家, 用 Python 写个脚本", "用 Python 写个脚本"),
+                           ("嘿，管家，嘿，管家，整理清单", "整理清单")]:
+            self.assertEqual(match_call_name(text, self.NAMES), ("xmark", rest), text)
 
     def test_not_a_call(self):
-        for text in ["硬件怎么选", "嗨你好。", "嗨,你怎么看？", "嗨 grokking 是什么", "今天嗨 硬件一下",
-                     "Hello 硬件", "Help grok 怎么用", "Hey.", "H5 硬件 页面", ""]:
+        for text in ["管家怎么选", "嗨你好。", "嗨,你怎么看？", "嗨 tbotting 是什么", "今天嗨 管家一下",
+                     "Hello 管家", "Help tbot 怎么用", "Hey.", "H5 管家 页面", ""]:
             self.assertIsNone(match_call_name(text, self.NAMES), text)
 
     def test_name_written_as_a_string(self):
-        self.assertEqual(match_call_name("嗨 硬件", {"a": "硬件"}), ("a", ""))
-        self.assertIsNone(match_call_name("嗨 硬 一下", {"a": "硬件"}))
+        self.assertEqual(match_call_name("嗨 管家", {"a": "管家"}), ("a", ""))
+        self.assertIsNone(match_call_name("嗨 管 一下", {"a": "管家"}))
 
 
 class OtherAgent(FakeAgent):
@@ -512,6 +549,12 @@ class CallNameDispatchTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
+        from core.gateway import settings
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        patcher = mock.patch.object(settings, "PATH", Path(self.temp.name) / "gateway_settings.json")
+        patcher.start()
+        self.addCleanup(patcher.stop)
         patcher = mock.patch.object(agent_store, "PATH", Path(self.temp.name) / "agent_sessions.json")
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -524,7 +567,7 @@ class CallNameDispatchTest(unittest.IsolatedAsyncioTestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.cached = mock.AsyncMock(return_value=True)
-        patcher = mock.patch("core.handle.grokBotPhrases.speak", self.cached)
+        patcher = mock.patch("core.gateway.phrases.speak", self.cached)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.handed = []
@@ -541,7 +584,11 @@ class CallNameDispatchTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(patcher.stop)
         gateway.register_agent(OtherAgent())
         self.addCleanup(gateway.AGENTS.pop, "other_ai")
-        self.config = {"grok_bot": {"enabled": True, "bot_name": "硬件"}, "wakeup_words": ["你好宗主"]}
+        self.config = {
+            "xmark": {"enabled": True, "webhook_url": "http://127.0.0.1:3000/webhook"},
+            "gateway": {"agent": "xmark", "call_names": {"xmark": ["管家"]}},
+            "wakeup_words": ["你好宗主"],
+        }
 
     def conn(self):
         return SimpleNamespace(config=self.config, logger=mock.MagicMock(), device_id="aa:bb:cc:dd:ee:01",
@@ -549,21 +596,21 @@ class CallNameDispatchTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_name_alone_answers_here_and_sends_nothing(self):
         conn = self.conn()
-        self.assertTrue(await gateway.dispatch(conn, "嗨，硬件。"))
-        self.audio.send_stt_message.assert_awaited_once_with(conn, "嗨，硬件。")
+        self.assertTrue(await gateway.dispatch(conn, "嗨，管家。"))
+        self.audio.send_stt_message.assert_awaited_once_with(conn, "嗨，管家。")
         self.cached.assert_awaited_once_with(conn, "我在。")
         self.assertEqual(self.handed, [])
         self.music.assert_not_awaited()
         self.assertTrue(conn.gateway_listen_again)  # 音箱说完"我在。"接着听问题
 
     def test_call_names_are_wake_words_for_the_speaker(self):
-        self.assertEqual(gateway.call_words(self.config)["硬件"], "grok_bot")
+        self.assertEqual(gateway.call_words(self.config)["管家"], "xmark")
 
     async def test_name_with_a_task_goes_straight_to_that_ai(self):
         conn = self.conn()
         self.music.return_value = True  # music would take "暂停" if it were asked
-        self.assertTrue(await gateway.dispatch(conn, "你好宗主，嗨硬件，暂停"))
-        self.assertEqual(self.handed, [("grok_bot", "暂停")])
+        self.assertTrue(await gateway.dispatch(conn, "你好宗主，嗨管家，暂停"))
+        self.assertEqual(self.handed, [("xmark", "暂停")])
         self.music.assert_not_awaited()
 
     async def test_calling_another_ai_switches_and_is_remembered(self):
@@ -573,12 +620,12 @@ class CallNameDispatchTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.handed, [("other_ai", "讲个笑话"), ("other_ai", "再讲一个")])
         # a reconnect (new conn) or a restart keeps the choice
         self.assertEqual(gateway.agent_name(self.conn()), "other_ai")
-        await gateway.dispatch(self.conn(), "嗨 硬件")
-        self.assertEqual(gateway.agent_name(self.conn()), "grok_bot")
+        await gateway.dispatch(self.conn(), "嗨 管家")
+        self.assertEqual(gateway.agent_name(self.conn()), "xmark")
 
     async def test_a_remembered_ai_that_is_switched_off_falls_back(self):
         agent_store.put("aa:bb:cc:dd:ee:01", "missing_ai")
-        self.assertEqual(gateway.agent_name(self.conn()), "grok_bot")
+        self.assertEqual(gateway.agent_name(self.conn()), "xmark")
 
     async def test_page_shows_the_call_and_the_board_ai(self):
         conn = self.conn()
@@ -587,16 +634,14 @@ class CallNameDispatchTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((record["layer"], record["target"]), ("call", "另一个 AI"))
 
     def test_call_names_are_hotwords(self):
-        self.assertIn("硬件", gateway.hotwords(self.config))
+        self.assertIn("管家", gateway.hotwords(self.config))
 
-    def test_bot_name_is_the_call_name_and_the_label(self):
-        bot = gateway.AGENTS["grok_bot"]
-        self.assertEqual(gateway.agent_call_names(self.config)["grok_bot"], ("硬件",))
-        self.assertEqual(bot.label(self.config), "Grok Bot · 硬件")
-        # without a configured name: the module's own call names
-        plain = {"grok_bot": {"enabled": True}}
-        self.assertEqual(gateway.agent_call_names(plain)["grok_bot"], ("Grok Bot", "Grok"))
-        self.assertEqual(bot.label(plain), "Grok Bot")
+    def test_agent_call_names_and_label(self):
+        bot = gateway.AGENTS["xmark"]
+        self.assertEqual(gateway.agent_call_names(self.config)["xmark"], ["管家"])
+        self.assertEqual(bot.label(self.config), "xMark 物品管家")
+        plain = {"xmark": {"enabled": True, "webhook_url": "http://127.0.0.1:3000/webhook"}}
+        self.assertEqual(gateway.agent_call_names(plain)["xmark"], ("超级管家", "物品管家", "管家"))
 
 
 if __name__ == "__main__":
@@ -619,8 +664,8 @@ class PageSettingsTest(unittest.IsolatedAsyncioTestCase):
         patcher = mock.patch.object(speaker_control, "server", self.server)
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.config = {"grok_bot": {"enabled": True, "bot_name": "硬件"},
-                       "gateway": {"call_names": {"grok_bot": ["bot"]}}}
+        self.config = {"xmark": {"enabled": True, "webhook_url": "http://127.0.0.1:3000/webhook"},
+                       "gateway": {"call_names": {"xmark": ["管家"]}}}
 
     def test_words_are_checked(self):
         self.assertEqual(self.settings.words("宗主， 你好宗主、宗主,Bot"), ["宗主", "你好宗主", "Bot"])
@@ -631,13 +676,13 @@ class PageSettingsTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_call_names_set_on_the_page_win_and_take_effect_at_once(self):
         from core.gateway import control
-        self.assertEqual(gateway.agent_call_names(self.config)["grok_bot"], ["bot"])  # 配置里的
-        result = await control.settings_action(self.config, "set_call_names", {"agent": "grok_bot", "names": "bot、but"})
-        self.assertIn("bot、but", result["message"])
-        self.assertEqual(gateway.agent_call_names(self.config)["grok_bot"], ["bot", "but"])
+        self.assertEqual(gateway.agent_call_names(self.config)["xmark"], ["管家"])  # 配置里的
+        result = await control.settings_action(self.config, "set_call_names", {"agent": "xmark", "names": "管家、物品管家"})
+        self.assertIn("管家、物品管家", result["message"])
+        self.assertEqual(gateway.agent_call_names(self.config)["xmark"], ["管家", "物品管家"])
         self.server.reload.assert_awaited_once()  # 音箱的唤醒词跟着换
         view = control.settings_view(self.config)
-        self.assertEqual(view["call_names"][0]["names"], ["bot", "but"])
+        self.assertEqual(view["call_names"][0]["names"], ["管家", "物品管家"])
         with self.assertRaises(control.ControlError):
             await control.settings_action(self.config, "set_call_names", {"agent": "nobody", "names": "x"})
 

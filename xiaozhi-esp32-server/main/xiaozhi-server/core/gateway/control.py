@@ -420,10 +420,13 @@ def _valid_agent_id(agent_id: str) -> str:
 
 def _agents_view(config) -> list:
     from core import gateway
+    from core.gateway import models_store
+    from core.gateway.agents.llm_agent import LLMAgent
     from core.gateway.agents.webhook_agent import WebhookAgent
 
     gateway.sync_dynamic_agents()
     call_names = gateway.agent_call_names(config)
+    model_titles = {m["id"]: m["title"] for m in models_store.list_models(config)}
     items = []
     for agent_id, agent in gateway.AGENTS.items():
         raw_names = call_names.get(agent_id)
@@ -437,7 +440,17 @@ def _agents_view(config) -> list:
             "enabled": bool(agent.enabled(config)),
             "call_names": names_list,
         }
-        if isinstance(agent, WebhookAgent):
+        if isinstance(agent, LLMAgent):
+            cfg = agent.resolve_config(config)
+            base.update({
+                "kind": "llm",
+                "model_id": cfg["model_id"],
+                "model_title": model_titles.get(cfg["model_id"], cfg["model_id"]),
+                "system_prompt": cfg["system_prompt"],
+                "history_turns": cfg["history_turns"],
+                "timeout_seconds": cfg["timeout_seconds"],
+            })
+        elif isinstance(agent, WebhookAgent):
             cfg = agent.resolve_config(config)
             base.update({
                 "kind": "webhook",
@@ -452,26 +465,25 @@ def _agents_view(config) -> list:
     return items
 
 
-def _save_webhook_agent(config, value, *, force_id: str = "") -> tuple[str, str]:
-    from urllib.parse import urlparse
-    from core import gateway
-    from core.gateway import modules, settings
-    from core.gateway.agents.webhook_agent import resolve_webhook_config
+def _parse_timeout(raw, default: float) -> float:
+    if raw in (None, ""):
+        return default
+    try:
+        timeout = float(raw)
+    except (TypeError, ValueError):
+        raise ControlError("超时时间要填数字（秒）") from None
+    if not 1 <= timeout <= 120:
+        raise ControlError("超时时间要在 1–120 秒之间")
+    return timeout
 
-    if not isinstance(value, dict):
-        raise ControlError("请求格式不对")
-    agent_id = force_id or _valid_agent_id(value.get("id"))
-    if agent_id == "grok_bot":
-        raise ControlError("grok_bot 暂不支持通过 Webhook 表单修改")
+
+def _build_webhook_entry(config, agent_id: str, value: dict, title: str, enabled: bool) -> dict:
+    from urllib.parse import urlparse
+    from core.gateway.agents.webhook_agent import resolve_webhook_config
 
     config_key = "xmark" if agent_id == "xmark" else ""
     default_title = "xMark 物品管家" if agent_id == "xmark" else agent_id
     current = resolve_webhook_config(config, agent_id, config_key=config_key, default_title=default_title)
-
-    enabled = value.get("enabled") in (True, "on", "1", 1)
-    title = str(value.get("title") or current["title"] or agent_id).strip()
-    if len(title) > 40:
-        raise ControlError("智能体名称最多 40 个字")
 
     url = str(value.get("webhook_url") or "").strip()
     if enabled and not url:
@@ -493,25 +505,119 @@ def _save_webhook_agent(config, value, *, force_id: str = "") -> tuple[str, str]
     if len(device_name) > 50:
         raise ControlError("设备名最多 50 个字")
 
-    raw_timeout = value.get("timeout_seconds")
-    if raw_timeout in (None, ""):
-        timeout = 15.0
-    else:
-        try:
-            timeout = float(raw_timeout)
-        except (TypeError, ValueError):
-            raise ControlError("超时时间要填数字（秒）") from None
-        if not 1 <= timeout <= 120:
-            raise ControlError("超时时间要在 1–120 秒之间")
-
-    entry = {
+    return {
+        "kind": "webhook",
         "title": title,
         "enabled": enabled,
         "webhook_url": url,
         "webhook_secret": secret,
         "device_name": device_name,
-        "timeout_seconds": timeout,
+        "timeout_seconds": _parse_timeout(value.get("timeout_seconds"), 15.0),
     }
+
+
+def _build_llm_entry(config, value: dict, title: str, enabled: bool) -> dict:
+    from core.gateway import models_store
+    from core.gateway.agents.llm_agent import DEFAULT_HISTORY_TURNS, DEFAULT_SYSTEM_PROMPT, DEFAULT_TIMEOUT_SECONDS
+
+    model_id = str(value.get("model_id") or "").strip()
+    if not model_id:
+        raise ControlError("请选择一个模型")
+    models = {m["id"]: m for m in models_store.list_models(config)}
+    if model_id not in models:
+        raise ControlError(f"模型 {model_id} 不存在，请先在「模型」页录入")
+    if enabled and not models_store.resolve_model(config, model_id):
+        raise ControlError(f"模型 {models[model_id]['title']} 缺少 API Key 或地址配置，请先在「模型」页完善")
+
+    raw_prompt = value.get("system_prompt")
+    system_prompt = DEFAULT_SYSTEM_PROMPT if raw_prompt is None else str(raw_prompt).strip()
+    if len(system_prompt) > 2000:
+        raise ControlError("角色人设最多 2000 个字")
+
+    raw_turns = value.get("history_turns")
+    if raw_turns in (None, ""):
+        history_turns = DEFAULT_HISTORY_TURNS
+    else:
+        try:
+            history_turns = int(raw_turns)
+        except (TypeError, ValueError):
+            raise ControlError("上下文轮数要填整数") from None
+        if not 0 <= history_turns <= 20:
+            raise ControlError("上下文轮数要在 0–20 之间")
+
+    return {
+        "kind": "llm",
+        "title": title,
+        "enabled": enabled,
+        "model_id": model_id,
+        "system_prompt": system_prompt,
+        "history_turns": history_turns,
+        "timeout_seconds": _parse_timeout(value.get("timeout_seconds"), DEFAULT_TIMEOUT_SECONDS),
+    }
+
+
+def _auto_llm_agent_id(model_id: str, existing_ids: set[str]) -> str:
+    import re
+
+    base = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(model_id or "")).strip("_-")[:28] or "llm"
+    if len(base) < 2:
+        base = f"llm_{base}"
+    if base not in existing_ids:
+        return base
+    for idx in range(2, 100):
+        cand = f"{base[:28]}_{idx}"
+        if cand not in existing_ids:
+            return cand
+    raise ControlError("请手动指定智能体 ID")
+
+
+def _save_agent(config, value, *, force_id: str = "") -> tuple[str, str]:
+    from core import gateway
+    from core.gateway import models_store, modules, settings
+
+    if not isinstance(value, dict):
+        raise ControlError("请求格式不对")
+    kind = str(value.get("kind") or "webhook").strip().lower()
+    if kind not in ("webhook", "llm"):
+        raise ControlError("智能体类型只支持 webhook 或 llm")
+
+    gateway.sync_dynamic_agents()
+    saved_agents = settings.get("agents")
+    saved_agents = dict(saved_agents) if isinstance(saved_agents, dict) else {}
+
+    raw_id = str(value.get("id") or "").strip()
+    if force_id:
+        agent_id = force_id
+    elif raw_id:
+        agent_id = _valid_agent_id(raw_id)
+    elif kind == "llm":
+        model_id = str(value.get("model_id") or "").strip()
+        if not model_id:
+            raise ControlError("请选择一个模型")
+        agent_id = _auto_llm_agent_id(model_id, set(gateway.AGENTS) | set(saved_agents))
+    else:
+        agent_id = _valid_agent_id(raw_id)
+
+    if kind == "llm" and agent_id in gateway.BUILTIN_AGENT_NAMES:
+        raise ControlError("内置智能体不支持改为大模型类型")
+
+    enabled = value.get("enabled") in (True, "on", "1", 1)
+    existing = saved_agents.get(agent_id) if isinstance(saved_agents.get(agent_id), dict) else {}
+    if kind == "llm":
+        model_id = str(value.get("model_id") or "").strip()
+        model_titles = {m["id"]: m["title"] for m in models_store.list_models(config)}
+        fallback_title = existing.get("title") or model_titles.get(model_id) or agent_id
+    else:
+        fallback_title = "xMark 物品管家" if agent_id == "xmark" else (existing.get("title") or agent_id)
+    title = str(value.get("title") or fallback_title).strip()
+    if len(title) > 40:
+        raise ControlError("智能体名称最多 40 个字")
+
+    if kind == "llm":
+        entry = _build_llm_entry(config, value, title, enabled)
+    else:
+        entry = _build_webhook_entry(config, agent_id, value, title, enabled)
+
     if "call_names" in value:
         try:
             names_list = settings.words(value.get("call_names") or "", allow_empty=True)
@@ -522,9 +628,9 @@ def _save_webhook_agent(config, value, *, force_id: str = "") -> tuple[str, str]
         saved_names = dict(saved_names) if isinstance(saved_names, dict) else {}
         saved_names[agent_id] = names_list
         settings.put("call_names", saved_names)
+    elif isinstance(existing.get("call_names"), list):
+        entry["call_names"] = existing["call_names"]
 
-    saved_agents = settings.get("agents")
-    saved_agents = dict(saved_agents) if isinstance(saved_agents, dict) else {}
     saved_agents[agent_id] = entry
     settings.put("agents", saved_agents)
     if agent_id == "xmark":
@@ -533,6 +639,11 @@ def _save_webhook_agent(config, value, *, force_id: str = "") -> tuple[str, str]
     gateway.sync_dynamic_agents()
     modules._cache["at"] = 0.0
     return agent_id, f"{title} 已{'开启' if enabled else '关闭'}并保存，立即生效。"
+
+
+def _save_webhook_agent(config, value, *, force_id: str = "") -> tuple[str, str]:
+    payload = {**(value or {}), "kind": "webhook"} if isinstance(value, dict) else value
+    return _save_agent(config, payload, force_id=force_id)
 
 
 def _delete_agent(value) -> str:
@@ -691,7 +802,7 @@ async def settings_action(config, action, value) -> dict:
         if action == "set_xmark":
             message = _save_xmark(config, value)
         elif action == "set_agent":
-            _, message = _save_webhook_agent(config, value)
+            _, message = _save_agent(config, value)
         else:
             message = _delete_agent(value)
         server = speaker_control.server

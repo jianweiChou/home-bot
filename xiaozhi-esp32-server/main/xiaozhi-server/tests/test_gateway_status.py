@@ -11,7 +11,8 @@ from core.gateway import agent_store, status
 from core.gateway.page import GatewayPageHandler
 
 CONFIG = {"wakeup_words": ["你好宗主"], "server": {"http_port": 8003},
-          "grok_bot": {"enabled": True, "config_file": "secret-webhook.json"}}
+          "xmark": {"enabled": True, "webhook_url": "http://127.0.0.1:3000/webhook", "webhook_secret": "secret-webhook"},
+          "gateway": {"agent": "xmark"}}
 
 
 def make_conn(device="94:a9:90:2d:a3:70", **extra):
@@ -54,7 +55,7 @@ class StatusTest(unittest.IsolatedAsyncioTestCase):
         recent = status.snapshot(CONFIG)["recent"]
         self.assertEqual([(r["text"], r["layer"], r["target"]) for r in recent], [
             ("你好宗主", "wake", "唤醒问候"), ("宗主。你好宗主。", "filter", "不提交"),
-            ("帮我查天气", "agent", "Grok Bot"), ("暂停", "skill", "点歌")])
+            ("帮我查天气", "agent", "xMark 物品管家"), ("暂停", "skill", "点歌")])
         # the wake greeting is not counted as something said
         self.assertEqual(status.snapshot(CONFIG)["totals"], {"sentences": 3, "local": 2})
 
@@ -72,7 +73,7 @@ class StatusTest(unittest.IsolatedAsyncioTestCase):
         await gateway.dispatch(conn, "别再放了")  # the flag does not stick to the next sentence
         recent = status.snapshot(CONFIG)["recent"]
         self.assertEqual([(r["layer"], r["target"]) for r in recent],
-                         [("agent", "Grok Bot"), ("filter", "拦下重复")])
+                         [("agent", "xMark 物品管家"), ("filter", "拦下重复")])
 
     async def test_wake_row_shows_the_board_wake_word(self):
         self.patch_handlers()
@@ -131,7 +132,7 @@ class StatusTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(b["name"], b["online"]) for b in boards], [("立创实战派", True), ("微雪 1.75C", False)])
         self.assertEqual(boards[0]["state"]["kind"], "waiting")
         self.assertAlmostEqual(boards[0]["state"]["seconds"], 12, delta=1)
-        self.assertEqual((boards[0]["wake"], boards[0]["agent"]), ("你好宗主", "Grok Bot"))
+        self.assertEqual((boards[0]["wake"], boards[0]["agent"]), ("你好宗主", "xMark 物品管家"))
         status.disconnected(live)
         self.assertFalse(status.snapshot(CONFIG)["boards"][0]["online"])
 
@@ -176,7 +177,7 @@ class StatusTest(unittest.IsolatedAsyncioTestCase):
         status.begin(conn, "明天北京的天气")
         status.note_request(conn, "ESP32-1")
         self.assertEqual(self.recent()[0]["reply"]["state"], "waiting")
-        status.reply_started(conn, "ESP32-1", "明天晴。后天阴，有霾。", "明天北京的天气", "Grok Bot")
+        status.reply_started(conn, "ESP32-1", "明天晴。后天阴，有霾。", "明天北京的天气", "xMark 物品管家")
         status.reply_sentence(conn, "你刚才问「明天北京的天气」")  # 前缀不是回复的一部分
         status.reply_sentence(conn, "明天晴")
         reply = self.recent()[0]["reply"]
@@ -192,9 +193,9 @@ class StatusTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.recent()), 1)
 
     def test_reply_to_a_sentence_no_longer_listed_is_listed_again(self):
-        status.reply_started(make_conn(), "ESP32-2", "答案。", "之前问的", "Grok Bot")
+        status.reply_started(make_conn(), "ESP32-2", "答案。", "之前问的", "xMark 物品管家")
         record = self.recent()[0]
-        self.assertEqual((record["text"], record["layer"], record["target"]), ("之前问的", "agent", "Grok Bot"))
+        self.assertEqual((record["text"], record["layer"], record["target"]), ("之前问的", "agent", "xMark 物品管家"))
 
     def test_follow_up_is_added_below_the_answer(self):
         conn = make_conn()

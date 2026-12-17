@@ -51,8 +51,23 @@ def client_bytes(path=None) -> bytes:
 
 def check_server_url(url: str) -> str:
     url = (url or "").strip()
-    if not re.fullmatch(r"ws://[A-Za-z0-9.\-]+:\d{1,5}/?", url):
+    if not re.fullmatch(r"wss?://[A-Za-z0-9.\-]+:\d{1,5}/?", url):
         raise InstallError(f"后端地址不对：{url}（要像 ws://192.168.1.10:4399）")
+    return url
+
+
+async def update_server_url(conn, server_url: str) -> str:
+    """仅更新音箱上的 /data/open-xiaoai/server.txt 并重启/拉起 client。"""
+    url = check_server_url(server_url)
+    await _run(conn, f"mkdir -p {WORK} && printf '%s\\n' '{url}' > {WORK}/server.txt")
+    saved = (await _run(conn, f"cat {WORK}/server.txt")).strip()
+    if saved != url:
+        raise InstallError("核对 server.txt 没通过：写进去的地址对不上")
+    running = await _run(conn, "ps | grep -v grep | grep -c 'sh /data/init.sh'", check=False)
+    if running.strip() not in ("", "0"):
+        await _run(conn, "killall client", check=False)
+    else:
+        await _run(conn, "(sh /data/init.sh >/dev/null 2>&1 &)", check=False)
     return url
 
 

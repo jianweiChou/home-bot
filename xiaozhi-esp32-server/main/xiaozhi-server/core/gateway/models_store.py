@@ -18,26 +18,37 @@ def _is_placeholder_key(api_key: str) -> bool:
     if not k:
         return True
     lower = k.lower()
-    return k.startswith("你的") or "your" in lower or k in ("sk-...", "xxx")
+    return k.startswith("你的") or "your" in lower or lower in ("sk-...", "xxx", "lm-studio")
 
 
-def _yaml_models(config: dict) -> dict[str, dict]:
+def _deleted_models() -> set[str]:
+    raw = settings.get("deleted_models")
+    if not isinstance(raw, list):
+        return set()
+    return {str(mid).strip() for mid in raw if str(mid).strip()}
+
+
+def _yaml_models(config: dict, *, include_deleted: bool = False) -> dict[str, dict]:
     raw = (config or {}).get("LLM") or {}
     selected_id = str(((config or {}).get("selected_module") or {}).get("LLM") or "").strip()
+    deleted = set() if include_deleted else _deleted_models()
     out = {}
     for mid, cfg in raw.items():
         if not isinstance(cfg, dict):
+            continue
+        mid_str = str(mid)
+        if mid_str in deleted and mid_str != selected_id:
             continue
         base_url = str(cfg.get("base_url") or cfg.get("url") or "").strip().rstrip("/")
         model_name = str(cfg.get("model_name") or cfg.get("model") or "").strip()
         api_key = str(cfg.get("api_key") or "").strip()
         if not (base_url and model_name):
             continue
-        # 过滤掉上游 config.yaml 里自带的未配置占位模板（如 "你的deepseek web key"）
-        if _is_placeholder_key(api_key) and str(mid) != selected_id:
+        # 过滤掉上游 config.yaml 里自带的未配置占位模板（如 "你的deepseek web key"、"lm-studio"）
+        if _is_placeholder_key(api_key) and mid_str != selected_id:
             continue
-        out[str(mid)] = {
-            "id": str(mid),
+        out[mid_str] = {
+            "id": mid_str,
             "title": str(cfg.get("title") or mid),
             "base_url": base_url,
             "model_name": model_name,
@@ -147,18 +158,35 @@ def save_model(config: dict, value: dict) -> tuple[str, str]:
         "api_key": api_key,
     }
     settings.put("models", saved)
+    deleted = _deleted_models()
+    if mid in deleted:
+        deleted.discard(mid)
+        settings.put("deleted_models", sorted(deleted))
     return mid, f"模型 {title} 已保存。"
 
 
 def delete_model(config: dict, value) -> str:
     mid = str((value or {}).get("id") if isinstance(value, dict) else value or "").strip()
-    saved = dict(settings.get("models") or {})
-    if mid not in saved:
-        if mid in _yaml_models(config):
-            raise ModelError("来自 .config.yaml 的内置模型不能删除")
+    if not mid:
         raise ModelError("没有找到这个模型")
-    saved.pop(mid, None)
-    settings.put("models", saved)
+    selected_id = str(((config or {}).get("selected_module") or {}).get("LLM") or "").strip()
+    if mid == selected_id:
+        raise ModelError("当前默认对话模型不能删除")
+
+    saved = dict(settings.get("models") or {})
+    yaml_models = _yaml_models(config, include_deleted=True)
+    in_saved = mid in saved
+    in_yaml = mid in yaml_models
+    if not in_saved and not in_yaml:
+        raise ModelError("没有找到这个模型")
+
+    if in_saved:
+        saved.pop(mid, None)
+        settings.put("models", saved)
+    if in_yaml:
+        deleted = _deleted_models()
+        deleted.add(mid)
+        settings.put("deleted_models", sorted(deleted))
     return f"已删除模型 {mid}。"
 
 

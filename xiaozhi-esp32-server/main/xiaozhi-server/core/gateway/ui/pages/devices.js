@@ -176,8 +176,13 @@ export function initDevices() {
       }
       const pw = document.getElementById("sp-pw");
       const password = pw.value;
+      const server = document.getElementById("sp-server").value.trim();
       pw.value = "";
-      act("speaker_install", "", { host, password, server: document.getElementById("sp-server").value.trim() },
+      if (sp.dataset.setup === "set_server") {
+        return act("speaker_set_server_ssh", "", { host, password, server },
+          `仅修改 ${host} 的 Client 推送地址为 ${server || "默认地址"}？Client 会重启一次。`);
+      }
+      act("speaker_install", "", { host, password, server },
         `给 ${host} 装 Client？已经在跑的 Client 会重启一次。`);
     }
   });
@@ -250,6 +255,10 @@ function speakerControls(b, s) {
     </div>
     <div class="say"><input id="${box}" data-keep maxlength="100" placeholder="让音箱说一句话（最多 100 字），回车发送" ${off}>
       <button class="btn" data-act="speaker_say" data-dev="${dev}" data-from="${box}" ${off}>说</button></div>
+    <h4>推送地址（server.txt）</h4>
+    <div class="say"><input id="srv-${dev.replace(/\W/g, "")}" data-keep value="${esc(s?.server || state.data.speaker_setup?.server || "")}" placeholder="ws://这台电脑的局域网 IP:4399" ${off}>
+      <button class="btn" data-act="speaker_set_server" data-dev="${dev}" data-from="srv-${dev.replace(/\W/g, "")}"
+        data-ask="把音箱的推送地址改为新地址并重启 Client？如果填了其他后端地址，音箱会切到新后端。" ${off}>修改推送地址</button></div>
     ${speakerWakeEditor()}`;
 }
 
@@ -395,6 +404,7 @@ function speakerSetupCard() {
   const outcome = j.state === "running" ? `<p class="note">正在给 ${esc(j.host)} 装……</p>`
     : j.state === "error" ? `<p class="note"><b style="color:var(--bad)">${esc(j.host)} 没装成：${esc(j.error)}</b></p>`
     : j.state === "done" ? `<p class="note"><b>${esc(j.host)} 装好了</b>：${esc(r.model)} · 系统 ${esc(r.rom)} · ${esc(r.boot || "—")}。</p>` : "";
+  const knownHost = j.host || (state.data.boards || []).find(b => b.bridge && b.ip)?.ip || "";
   return `<div class="card device"><h3>接入小米音箱 Pro</h3>
     <div class="sub">给刷好补丁固件的小米智能音箱 Pro（OH2P）装上 Client，让它连这台后端</div>
     ${kv([["音箱接入", link], ["唤醒词模型", model], ["token", s.token ? "已有" : "打开时生成"]])}
@@ -403,12 +413,13 @@ function speakerSetupCard() {
       ${s.enabled && s.model === "error" ? `<button class="btn" data-act="speaker_model_download">重新下载唤醒词模型</button>` : ""}</div>
     <h4>装 Client</h4>
     <div class="form">
-      <label>音箱 IP<input id="sp-host" data-keep value="${esc(j.host)}" placeholder="比如 192.168.31.41"></label>
+      <label>音箱 IP<input id="sp-host" data-keep value="${esc(knownHost)}" placeholder="比如 192.168.31.41"></label>
       <label>root 密码<input id="sp-pw" type="password" data-keep autocomplete="off" placeholder="刷补丁固件时设的"></label>
       <label>后端地址<input id="sp-server" data-keep value="${esc(s.server)}" placeholder="ws://这台电脑的局域网 IP:4399"></label>
     </div>
     <div class="btns">
       <button class="btn" data-setup="install" ${j.state === "running" ? "disabled" : ""}>装到音箱上</button>
+      <button class="btn" data-setup="set_server" ${j.state === "running" ? "disabled" : ""}>仅改推送地址</button>
       <button class="btn danger" data-setup="forget">忘记旧指纹</button></div>
     ${steps}${outcome}` : ""}
   </div>`;

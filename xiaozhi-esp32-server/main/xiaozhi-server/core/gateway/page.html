@@ -707,7 +707,7 @@ function renderModules() {
 // G17: what was handed to the Bot (core/gateway/tasks.py, from its reply directory)
 function renderTasks() {
   const el = document.getElementById("tasks"), t = data.tasks;
-  if (!t) { el.innerHTML = `<div class="card empty">没开 Grok Bot，或者它的配置里没有回传目录：回复只在 Grok 对话里，这里看不到。</div>`; return; }
+  if (!t) { el.innerHTML = `<div class="card empty">暂无异步任务。</div>`; return; }
   const now = Date.now() / 1000;
   const card = (x, extra) => `<div class="card">
       <h3>${esc(x.question || "（这条没记下问的话）")}</h3>

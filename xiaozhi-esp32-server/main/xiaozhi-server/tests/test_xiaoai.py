@@ -224,17 +224,17 @@ class WakeListenerTest(unittest.TestCase):
 
     @unittest.skipUnless(Path(wake.DEFAULT_MODEL_DIR, "tokens.txt").exists(), "本机没有唤醒词模型")
     def test_call_names_with_spaces_do_not_kill_the_backend(self):
-        """没写 Bot 名字时呼名是 "Grok Bot"：@ 后面带空格时 sherpa-onnx 直接让进程退出（2026-11-04），放子进程里试"""
+        """呼名带空格时（如 "Test Bot"）：@ 后面带空格时 sherpa-onnx 直接让进程退出（2026-11-04），放子进程里试"""
         import subprocess
         code = ("from core.gateway.xiaoai import wake\n"
-                "s = wake.Spotter(wake.DEFAULT_MODEL_DIR, ['宗主', 'Grok Bot', 'grok'])\n"
+                "s = wake.Spotter(wake.DEFAULT_MODEL_DIR, ['宗主', 'Test Bot', 'bot'])\n"
                 "print(sorted(s.words.values()))")
         result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr[-500:])
-        self.assertIn("['grok', 'grok bot', '宗主']", result.stdout)
+        self.assertIn("['bot', 'test bot', '宗主']", result.stdout)
         model = Path(wake.DEFAULT_MODEL_DIR)
-        lines = wake.keyword_lines(["Grok Bot"], str(model / "tokens.txt"), str(model / "bpe.model"))
-        self.assertTrue(lines[0].endswith(" @grok_bot"), lines)
+        lines = wake.keyword_lines(["Test Bot"], str(model / "tokens.txt"), str(model / "bpe.model"))
+        self.assertTrue(lines[0].endswith(" @test_bot"), lines)
 
 
 class ReplyTest(unittest.IsolatedAsyncioTestCase):
@@ -318,7 +318,7 @@ class CallWordTest(unittest.IsolatedAsyncioTestCase):
     async def test_ai_name_heard_while_the_speaker_talks_is_ignored(self):
         # 音箱自己会说"好的，正在交给 Bot。"：放声音时听到 bot 不算，听到唤醒词照样打断
         srv = server.XiaoaiServer({})
-        srv.call_words = {"bot": "grok_bot"}
+        srv.call_words = {"bot": "xmark"}
         device = mock.Mock(state="speaking")
         device.player.playing_recently.return_value = True
         notes = []
@@ -331,7 +331,7 @@ class CallWordTest(unittest.IsolatedAsyncioTestCase):
             reply.assert_called_once()
             device.player.playing_recently.return_value = False
             srv._woken(None, None, "bot", notes.append, device)
-            self.assertEqual(device.call_agent, "grok_bot")
+            self.assertEqual(device.call_agent, "xmark")
 
 
 class PlayTest(unittest.IsolatedAsyncioTestCase):
@@ -623,9 +623,9 @@ class DeviceTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_calling_an_ai_by_name_switches_to_it(self):
         with mock.patch("core.gateway.use_agent") as use_agent:
-            self.dev.call_agent = "grok_bot"
+            self.dev.call_agent = "xmark"
             await self.dev.start_listening()
-        use_agent.assert_called_once_with(self.dev.handler, "grok_bot")
+        use_agent.assert_called_once_with(self.dev.handler, "xmark")
         self.assertIsNone(self.dev.call_agent)
 
     async def test_listens_again_after_answering_only_the_name(self):

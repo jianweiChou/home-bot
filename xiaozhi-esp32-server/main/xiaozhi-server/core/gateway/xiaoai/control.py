@@ -14,9 +14,12 @@ import asyncio
 from config.logger import setup_logging
 from core.gateway.control import ControlError
 from core.gateway import status
-from core.gateway.xiaoai import info, prompts
+from core.gateway.xiaoai import info, install, prompts
 
-ACTIONS = {"speaker_volume", "speaker_play", "speaker_pause", "speaker_say", "speaker_stop_xiaoai"}
+ACTIONS = {
+    "speaker_volume", "speaker_play", "speaker_pause",
+    "speaker_say", "speaker_stop_xiaoai", "speaker_set_server",
+}
 STOP_XIAOAI = ("killall tts_play.sh miplayer 2>/dev/null; mphelper pause; "
                "ubus call pnshelper event_notify '{\"src\":3,\"event\":7}'; sleep 0.1; "
                "ubus call pnshelper event_notify '{\"src\":3,\"event\":8}'")
@@ -67,6 +70,19 @@ async def act(config, device, action, value):
         # killall 没有在跑的程序时退出码不是 0，不算失败
         await _run(link, STOP_XIAOAI, check=False)
         message = "已打断小爱。"
+    elif action == "speaker_set_server":
+        try:
+            url = install.check_server_url(str(value or ""))
+        except install.InstallError as e:
+            raise ControlError(str(e)) from None
+        work = install.WORK
+        await _run(link, f"mkdir -p {work} && printf '%s\\n' '{url}' > {work}/server.txt")
+        saved = await _run(link, f"cat {work}/server.txt")
+        if (saved.get("stdout") or "").strip() != url:
+            raise ControlError("写入 server.txt 后核对失败，请重试")
+        # 延迟 1 秒重启 client，确保当前 RPC 响应先发回后端
+        await _run(link, "(sleep 1; killall client) >/dev/null 2>&1 &", check=False)
+        return {"message": f"音箱推送地址已改为 {url}，Client 将在几秒内重启并重连。"}
     elif action == "speaker_say":
         text = str(value or "").strip()
         if not text:

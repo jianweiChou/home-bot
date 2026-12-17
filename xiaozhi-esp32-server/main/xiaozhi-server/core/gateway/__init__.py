@@ -4,9 +4,9 @@ Config (`gateway` in .config.yaml, optional):
 
     gateway:
       skills: [local_music]   # tried in this order; [] = none
-      agent: grok_bot         # the AI that gets the rest; empty = upstream chat model
+      agent: ""               # the AI that gets the rest; empty = upstream chat model
       call_names:             # optional: replaces a module's own call names
-        grok_bot: [硬件]
+        xmark: [管家]
 
 Calling an AI by name at the start ("嗨 硬件，帮我……") hands the rest straight to it and makes
 it this board's AI from then on (kept in data/agent_sessions.json); the name alone gets "我在。".
@@ -26,7 +26,7 @@ from core.gateway.skill import Skill
 
 TAG = "gateway"
 DEFAULT_SKILLS = ["local_music"]
-DEFAULT_AGENT = "grok_bot"
+DEFAULT_AGENT = ""
 
 SKILLS: dict = {}
 AGENTS: dict = {}
@@ -50,8 +50,9 @@ for _agent in builtin.AGENTS:
 
 
 def sync_dynamic_agents():
-    """Sync dynamically registered WebhookAgent entries from data/gateway_settings.json."""
+    """Sync dynamically registered WebhookAgent / LLMAgent entries from data/gateway_settings.json."""
     from core.gateway import settings
+    from core.gateway.agents.llm_agent import LLMAgent
     from core.gateway.agents.webhook_agent import WebhookAgent
 
     saved = settings.get("agents")
@@ -63,11 +64,12 @@ def sync_dynamic_agents():
     for agent_id, cfg in saved.items():
         if agent_id in BUILTIN_AGENT_NAMES or not isinstance(cfg, dict):
             continue
-        AGENTS[agent_id] = WebhookAgent(
-            agent_id,
-            title=str(cfg.get("title") or agent_id),
-            call_names=cfg.get("call_names") or (),
-        )
+        title = str(cfg.get("title") or agent_id)
+        call_names = cfg.get("call_names") or ()
+        if cfg.get("kind") == "llm":
+            AGENTS[agent_id] = LLMAgent(agent_id, title=title, call_names=call_names)
+        else:
+            AGENTS[agent_id] = WebhookAgent(agent_id, title=title, call_names=call_names)
         _DYNAMIC_AGENT_IDS.add(agent_id)
 
 
@@ -131,6 +133,15 @@ def active_agent(conn):
     return agent if agent is not None and agent.enabled(conn.config) else None
 
 
+def has_active_modules(config) -> bool:
+    """Whether any gateway skill, call-name agent, or default gateway agent is enabled."""
+    _, default_agent = _settings(config)
+    if active_skills(config) or agent_call_names(config):
+        return True
+    agent = AGENTS.get(default_agent) if default_agent else None
+    return agent is not None and agent.enabled(config)
+
+
 def hotwords(config) -> list:
     names = [word for value in agent_call_names(config).values()
              for word in ([value] if isinstance(value, str) else value or ())]
@@ -141,13 +152,13 @@ def warm(conn):
     """A board connected: synthesize the fixed replies (AI first), then let each module start up."""
     import asyncio
 
-    from core.handle import grokBotPhrases
+    from core.gateway import phrases
 
     agent = active_agent(conn)
     modules = ([agent] if agent else []) + connection_skills(conn)
     texts = [text for module in modules for text in module.phrases(conn.config)]
     if texts:
-        asyncio.create_task(grokBotPhrases.warm(conn, list(dict.fromkeys(texts))))
+        asyncio.create_task(phrases.warm(conn, list(dict.fromkeys(texts))))
     for module in modules:
         module.warm(conn)
     if agent and agent.answers_later:
@@ -221,7 +232,7 @@ async def dispatch(conn, text) -> bool:
 def _call_name(conn, text):
     """(AI module name, rest) when the sentence starts by calling an AI, else None."""
     from core.gateway.call_names import match_call_name
-    from core.handle.grokBotHandle import extract_command, strip_wake_phrase, wake_options
+    from core.gateway.wake_phrase import extract_command, strip_wake_phrase, wake_options
 
     command = extract_command(text)
     if not command:
@@ -256,7 +267,7 @@ async def _answer_call(conn, heard, name, rest):
             return "agent", agent.label(conn.config), True
         return "upstream", "上游对话", False
     # Only the name: answer at once, send nothing to the AI
-    from core.handle import grokBotPhrases as phrases
+    from core.gateway import phrases
     from core.handle.intentHandler import speak_txt
     from core.handle.sendAudioHandle import send_stt_message
 

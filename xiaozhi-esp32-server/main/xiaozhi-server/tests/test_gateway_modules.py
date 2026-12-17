@@ -27,7 +27,7 @@ class ModulesTest(unittest.TestCase):
     def test_switched_off_modules_are_grey(self):
         found = by_name(modules.collect({}))
         self.assertEqual(found["本机技能"]["state"], "off")
-        self.assertEqual(found["AI（Webhook）"]["state"], "off")
+        self.assertEqual(found["AI（xMark）"]["state"], "off")
         self.assertEqual(found["设备接入（4399）"]["state"], "off")
 
     def test_music_missing_programs_is_red_and_not_running_is_yellow(self):
@@ -43,24 +43,16 @@ class ModulesTest(unittest.TestCase):
         self.assertEqual(music["state"], "warn")
         self.assertIn("自动启动", music["detail"])
 
-    def test_bot_shows_its_last_reply_and_never_its_token(self):
-        reply_dir = self.dir / "replies"
-        reply_dir.mkdir()
-        (reply_dir / ("ESP32-" + "a" * 32 + ".json")).write_text("{}")
-        os.utime(reply_dir / ("ESP32-" + "a" * 32 + ".json"), (time.time() - 120, time.time() - 120))
-        (reply_dir / ("ESP32-" + "b" * 32 + ".pending.json")).write_text("{}")
-        old = reply_dir / ("ESP32-" + "c" * 32 + ".pending.json")  # 一小时前的，没等到，不算在等
-        old.write_text("{}")
-        os.utime(old, (time.time() - 3600, time.time() - 3600))
-        webhook = self.dir / "bot.json"
-        webhook.write_text(json.dumps({"url": "https://x", "token": "SECRET", "reply_dir": str(reply_dir)}))
-        bot = by_name(modules.collect({"grok_bot": {"enabled": True, "config_file": str(webhook)}}))["AI（Webhook）"]
-        self.assertEqual(bot["state"], "ok")
-        self.assertIn("上次回复 2 分钟前", bot["detail"])
-        self.assertIn("1 个请求等回复", bot["detail"])
-        self.assertNotIn("SECRET", json.dumps(bot, ensure_ascii=False))
-        broken = by_name(modules.collect({"grok_bot": {"enabled": True, "config_file": str(self.dir / "no")}}))
-        self.assertEqual(broken["AI（Webhook）"]["state"], "bad")
+    def test_xmark_module_state_never_exposes_secret(self):
+        cfg = {"xmark": {"enabled": True, "webhook_url": "http://127.0.0.1:3000/webhook",
+                         "webhook_secret": "SECRET", "device_name": "客厅音箱"}}
+        with mock.patch("core.gateway.settings.get", return_value=None):
+            xm = by_name(modules.collect(cfg))["AI（xMark）"]
+        self.assertEqual(xm["state"], "ok")
+        self.assertIn("客厅音箱", xm["detail"])
+        self.assertNotIn("SECRET", json.dumps(xm, ensure_ascii=False))
+        broken = by_name(modules.collect({"xmark": {"enabled": True}}))["AI（xMark）"]
+        self.assertEqual(broken["state"], "bad")
 
     def test_speaker_without_wake_word_model_is_red(self):
         config = {"gateway": {"xiaoai": {"enabled": True}}}
@@ -92,8 +84,8 @@ class FlowTest(unittest.TestCase):
                   "VAD": {"SileroVAD": {"min_silence_duration_ms": 1000}},
                   "ASR": {"SherpaXASR": {"type": "sherpa_onnx_local"}},
                   "TTS": {"EdgeTTS": {"type": "edge", "voice": "zh-CN-XiaoxiaoNeural"}},
-                  "grok_bot": {"enabled": True, "bot_name": "硬件"},
-                  "gateway": {"skills": [], "call_names": {"grok_bot": ["bot"]}}}
+                  "xmark": {"enabled": True, "webhook_url": "http://127.0.0.1:3000/webhook"},
+                  "gateway": {"skills": [], "agent": "xmark", "call_names": {"xmark": ["管家"]}}}
         with mock.patch("core.gateway.settings.get", return_value=None):
             view = flow.view(config)
         steps = {s["name"]: s for s in view["steps"]}
@@ -101,6 +93,6 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(steps["识别"]["value"], "SherpaXASR")
         self.assertIn("zh-CN-XiaoxiaoNeural", steps["合成和播放"]["note"])
         self.assertEqual(view["skills"], [])  # 没开本机技能
-        self.assertEqual(view["calls"], [{"agent": "Grok Bot · 硬件", "names": ["bot"]}])
-        self.assertEqual(view["agent"], "Grok Bot · 硬件")
+        self.assertEqual(view["calls"], [{"agent": "xMark 物品管家", "names": ["管家"]}])
+        self.assertEqual(view["agent"], "xMark 物品管家")
         self.assertFalse(view["speaker"]["on"])

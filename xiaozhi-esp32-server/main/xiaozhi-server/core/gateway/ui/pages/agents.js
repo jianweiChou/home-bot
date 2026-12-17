@@ -1,5 +1,5 @@
 import { act, canControl, esc, joinWords, keepTyping, state, toast } from "../api.js";
-import { openModal } from "../components/modal.js";
+import { closeModal, openModal } from "../components/modal.js";
 
 const testResults = {};
 
@@ -11,7 +11,7 @@ function openAgentModal(agent = null) {
       submitText: "保存呼名",
       bodyHtml: `<div class="form">
         <label style="grid-column:1 / -1">呼名（顿号或逗号隔开，可直接唤醒音箱）
-          <input name="call_names" value="${esc(joinWords(agent.call_names))}" placeholder="如 Grok、bot">
+          <input name="call_names" value="${esc(joinWords(agent.call_names))}" placeholder="如 小助手、管家">
         </label>
       </div>`,
       onSubmit: async form => {
@@ -26,36 +26,104 @@ function openAgentModal(agent = null) {
     return;
   }
 
+  const models = state.data?.settings?.models || [];
+  const initKind = isEdit ? (agent.kind === "llm" ? "llm" : "webhook") : (models.length ? "llm" : "webhook");
+  const lockWebhook = Boolean(isEdit && agent.builtin);
+  const defaultPrompt = "你是语音助手，请用简洁自然的中文口语直接回答，不要使用 Markdown 符号或长列表，适合语音朗读。";
+  const modelOptions = models.length
+    ? models.map(m => `<option value="${esc(m.id)}" ${(agent?.model_id || models[0]?.id) === m.id ? "selected" : ""}>${esc(m.title)} (${esc(m.model_name)})</option>`).join("")
+    : `<option value="">暂无已配置模型</option>`;
+
   openModal({
-    title: isEdit ? `编辑智能体 · ${agent.title}` : "新增标准智能体（Webhook / SSE）",
+    title: isEdit ? `编辑智能体 · ${agent.title}` : "新增智能体",
     submitText: isEdit ? "保存修改" : "新增并启用",
     bodyHtml: `<div class="form">
       <label class="check"><input name="enabled" type="checkbox" ${!isEdit || agent.enabled ? "checked" : ""}> 启用此智能体</label>
-      <label>智能体 ID（英文标识）
-        <input name="id" value="${esc(agent?.id || "")}" ${isEdit ? "readonly" : ""} placeholder="如 finance / home_ha" required>
+      <label style="grid-column:1 / -1">智能体类型
+        <select name="kind" ${lockWebhook ? "disabled" : ""}>
+          <option value="llm" ${initKind === "llm" ? "selected" : ""}>大模型直连（从「模型」页选择）</option>
+          <option value="webhook" ${initKind === "webhook" ? "selected" : ""}>Webhook / SSE（外部智能体服务）</option>
+        </select>
       </label>
-      <label>显示名称
-        <input name="title" value="${esc(agent?.title || "")}" placeholder="如 家庭记账助手">
-      </label>
-      <label>呼名（顿号/逗号隔开）
-        <input name="call_names" value="${esc(joinWords(agent?.call_names))}" placeholder="如 茉莉、moli">
-      </label>
-      <label>音箱设备名
-        <input name="device_name" value="${esc(agent?.device_name || "")}" placeholder="客厅音箱">
-      </label>
-      <label style="grid-column:1 / -1">Webhook 地址
-        <input name="webhook_url" value="${esc(agent?.webhook_url || "")}" placeholder="http://127.0.0.1:3000/api/v1/xiaoai/webhook" required>
-      </label>
-      <label>Webhook 密钥
-        <input name="webhook_secret" type="password" autocomplete="off"
-          placeholder="${agent?.has_secret ? "已设置（留空保持不变）" : "可选"}">
-      </label>
-      <label>超时（秒）
-        <input name="timeout_seconds" type="number" min="1" max="120" step="1" value="${esc(agent?.timeout_seconds ?? 15)}">
-      </label>
+
+      <div data-agent-group="llm" style="display:contents">
+        <label style="grid-column:1 / -1">选择大模型
+          <select name="model_id" required>${modelOptions}</select>
+          <span class="sub" style="margin-top:2px">没有需要的模型？<a href="#" data-go-models style="color:var(--acc)">去「模型」页新增</a></span>
+        </label>
+        <label style="grid-column:1 / -1">呼名（可选，顿号/逗号隔开，如 豆包、DeepSeek）
+          <input name="llm_call_names" value="${esc(joinWords(agent?.call_names))}" placeholder="留空则通过顶部「默认路由」调用">
+        </label>
+        <details style="grid-column:1 / -1;margin-top:4px" ${isEdit ? "open" : ""}>
+          <summary style="cursor:pointer;color:var(--muted);font-size:12.5px">更多选项（人设、名称、上下文轮数、超时）</summary>
+          <div class="form" style="margin-top:8px">
+            <label>显示名称（默认同模型名）
+              <input name="llm_title" value="${esc(agent?.title || "")}" placeholder="默认使用所选模型名称">
+            </label>
+            <label>智能体 ID（默认自动生成）
+              <input name="llm_id" value="${esc(agent?.id || "")}" ${isEdit ? "readonly" : ""} placeholder="留空自动生成">
+            </label>
+            <label>多轮上下文（轮数）
+              <input name="history_turns" type="number" min="0" max="20" step="1" value="${esc(agent?.history_turns ?? 6)}">
+            </label>
+            <label>超时（秒）
+              <input name="llm_timeout_seconds" type="number" min="1" max="120" step="1" value="${esc(agent?.timeout_seconds ?? 30)}">
+            </label>
+            <label style="grid-column:1 / -1">角色人设（可选，System Prompt）
+              <textarea name="system_prompt" rows="3" placeholder="${esc(defaultPrompt)}">${esc(agent?.system_prompt ?? defaultPrompt)}</textarea>
+            </label>
+          </div>
+        </details>
+      </div>
+
+      <div data-agent-group="webhook" style="display:contents">
+        <label>智能体 ID（英文标识）
+          <input name="id" value="${esc(agent?.id || "")}" ${isEdit ? "readonly" : ""} placeholder="如 finance / home_ha" required>
+        </label>
+        <label>显示名称
+          <input name="title" value="${esc(agent?.title || "")}" placeholder="如 家庭记账助手">
+        </label>
+        <label>呼名（顿号/逗号隔开）
+          <input name="call_names" value="${esc(joinWords(agent?.call_names))}" placeholder="如 茉莉、moli">
+        </label>
+        <label>音箱设备名
+          <input name="device_name" value="${esc(agent?.device_name || "")}" placeholder="客厅音箱">
+        </label>
+        <label style="grid-column:1 / -1">Webhook 地址
+          <input name="webhook_url" value="${esc(agent?.webhook_url || "")}" placeholder="http://127.0.0.1:3000/api/v1/xiaoai/webhook" required>
+        </label>
+        <label>Webhook 密钥
+          <input name="webhook_secret" type="password" autocomplete="off"
+            placeholder="${agent?.has_secret ? "已设置（留空保持不变）" : "可选"}">
+        </label>
+        <label>超时（秒）
+          <input name="timeout_seconds" type="number" min="1" max="120" step="1" value="${esc(agent?.timeout_seconds ?? 15)}">
+        </label>
+      </div>
     </div>`,
     onSubmit: async form => {
       const fd = new FormData(form);
+      const kind = lockWebhook ? "webhook" : String(form.querySelector("select[name=kind]")?.value || "webhook");
+      const enabled = form.querySelector("input[name=enabled]").checked;
+      if (kind === "llm") {
+        const model_id = String(fd.get("model_id") || "").trim();
+        if (!model_id) {
+          toast("请先在「模型」页添加并选择一个大模型", true);
+          return false;
+        }
+        const res = await act("set_agent", "", {
+          id: String(fd.get("llm_id") || "").trim(),
+          kind: "llm",
+          model_id,
+          title: String(fd.get("llm_title") || "").trim(),
+          enabled,
+          history_turns: Number(fd.get("history_turns") ?? 6),
+          timeout_seconds: Number(fd.get("llm_timeout_seconds") || 30),
+          system_prompt: String(fd.get("system_prompt") || "").trim(),
+          call_names: String(fd.get("llm_call_names") || "").trim(),
+        });
+        return Boolean(res);
+      }
       const id = String(fd.get("id") || "").trim();
       const webhook_url = String(fd.get("webhook_url") || "").trim();
       if (!id || !webhook_url) {
@@ -64,8 +132,9 @@ function openAgentModal(agent = null) {
       }
       const res = await act("set_agent", "", {
         id,
+        kind: "webhook",
         title: String(fd.get("title") || "").trim() || id,
-        enabled: form.querySelector("input[name=enabled]").checked,
+        enabled,
         webhook_url,
         webhook_secret: String(fd.get("webhook_secret") || "").trim(),
         device_name: String(fd.get("device_name") || "").trim(),
@@ -74,6 +143,26 @@ function openAgentModal(agent = null) {
       });
       return Boolean(res);
     },
+  });
+
+  const modalForm = document.getElementById("gw-modal-form");
+  const kindSel = modalForm?.querySelector("select[name=kind]");
+  const syncGroups = () => {
+    const k = lockWebhook ? "webhook" : (kindSel?.value || "webhook");
+    modalForm?.querySelectorAll("[data-agent-group]").forEach(group => {
+      const active = group.dataset.agentGroup === k;
+      group.style.display = active ? "contents" : "none";
+      group.querySelectorAll("input, select, textarea").forEach(el => {
+        el.disabled = !active;
+      });
+    });
+  };
+  syncGroups();
+  kindSel?.addEventListener("change", syncGroups);
+  modalForm?.querySelector("[data-go-models]")?.addEventListener("click", e => {
+    e.preventDefault();
+    closeModal();
+    document.querySelector('#nav [data-go="models"]')?.click();
   });
 }
 
@@ -139,12 +228,16 @@ export function renderAgents() {
       const testBadge = tr
         ? `<div class="fix" style="color:${tr.state === "ok" ? "var(--ok)" : tr.state === "bad" ? "var(--bad)" : "var(--muted)"}">${esc(tr.text)}</div>`
         : "";
-      const kindBadge = a.kind === "builtin"
-        ? `<span class="pill">内置</span>`
-        : `<span class="pill acc">Webhook / SSE</span>`;
-      const endpoint = a.kind === "builtin"
-        ? "异步回传 / 内置"
-        : `${a.webhook_url || "未填地址"} · ${a.timeout_seconds ?? 15}s`;
+      const kindBadge = a.kind === "llm"
+        ? `<span class="pill ok">大模型</span>`
+        : a.kind === "builtin"
+          ? `<span class="pill">内置</span>`
+          : `<span class="pill acc">Webhook / SSE</span>`;
+      const endpoint = a.kind === "llm"
+        ? `模型: ${a.model_title || a.model_id || "未选模型"} · ${a.history_turns ?? 6} 轮上下文 · ${a.timeout_seconds ?? 30}s`
+        : a.kind === "builtin"
+          ? "内置"
+          : `${a.webhook_url || "未填地址"} · ${a.timeout_seconds ?? 15}s`;
       return `<tr>
         <td>
           <div><b>${esc(a.title)}</b> ${def === a.id ? `<span class="pill ok">默认</span>` : ""}</div>

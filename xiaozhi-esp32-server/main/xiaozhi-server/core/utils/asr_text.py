@@ -18,12 +18,11 @@ import threading
 DEFAULT_CORRECTIONS = {
     "你好宗主": ["你好中国", "你好中主", "你好钟主", "你好钟国", "你好宗猪", "你好中猪", "你好中猪公", "你好终主"],
     "宗主": ["中主", "钟主", "宗猪"],
-    "Grok Bot": ["Grogbot", "Grokbot", "Grog Bot"],
     "Claude Code": ["cloud code", "clock code", "克劳德扣的", "克拉德扣的"],
 }
 
 DEFAULT_HOTWORDS = [
-    "宗主", "你好宗主", "Grok", "Grok Bot", "MCP", "GitHub", "Claude", "Claude Code", "README", "JSON",
+    "宗主", "你好宗主", "MCP", "GitHub", "Claude", "Claude Code", "README", "JSON",
     "Python", "Docker", "VS Code", "Markdown", "ESP32", "OTA", "WebSocket", "commit", "push",
     "issue", "PR", "bug", "AI",
 ]

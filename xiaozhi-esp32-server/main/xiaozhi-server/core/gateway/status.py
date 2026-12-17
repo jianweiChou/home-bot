@@ -204,7 +204,7 @@ def note_asr(conn, before, after, started=None):
 
 def classify(conn, text):
     """'wake' for the wake greeting, 'filter' for a repeated wake word only, else None."""
-    from core.handle.grokBotHandle import extract_command, strip_wake_phrase, wake_options
+    from core.gateway.wake_phrase import extract_command, strip_wake_phrase, wake_options
 
     command = extract_command(text) or ""
     wake = getattr(conn, "device_wake_word", None)
@@ -402,9 +402,10 @@ def _agent_label(name, config):
 
 
 def snapshot(config):
+    from core.gateway import _settings
+
     now = time.time()
-    gateway = config.get("gateway") or {}
-    agent = gateway.get("agent", "grok_bot") or None
+    agent = _settings(config)[1]
     live = {}
     for conn in list(_conns.values()):
         if conn.device_id:
