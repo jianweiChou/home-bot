@@ -79,7 +79,7 @@
 
 - 喊"宗主"，或者直接喊 Bot 的名字，后面的话交给 Bot，回答从音箱里念出来。
 - 音箱在念的时候也能打断：喊一声，问新问题。新问题答完后，它会把刚才没念完的接着念完。
-- 目前只在 OH2P、固件 1.62.2 上完整做过。刷机有变砖风险，步骤见 [GUIDE](docs/GUIDE.md#接入小米智能音箱-pro可选)，刷机细节和退路见 [zongzhu-speaker](zongzhu-speaker/README.md)。
+- 目前只在 OH2P、固件 1.62.2 上完整做过。刷机有变砖风险，步骤见 [GUIDE](docs/GUIDE.md#接入小米智能音箱-pro可选)，刷机细节和退路见 [xiaoai-speaker](xiaoai-speaker/README.md)。
 
 ### 小纸壳机器人
 
@@ -160,7 +160,7 @@ bash tools/local_music_setup.sh    # 下载 go-music-dl 和 mpv 到 local-music/
 | [docs/README.md](docs/README.md) | 全部文档目录，包括各板说明 |
 | [deploy/docker/README.md](deploy/docker/README.md) | 用 Docker 运行后端 |
 | [deploy/README.md](deploy/README.md) | 部署到公网服务器 |
-| [zongzhu-speaker/README.md](zongzhu-speaker/README.md) | 小米智能音箱 Pro 的刷机和 Client |
+| [xiaoai-speaker/README.md](xiaoai-speaker/README.md) | 小米智能音箱 Pro 的刷机和 Client |
 
 ## 关于这个仓库
 
@@ -170,7 +170,7 @@ bash tools/local_music_setup.sh    # 下载 go-music-dl 和 mpv 到 local-music/
 | --- | --- |
 | 固件 | `xiaozhi-esp32/main/boards/common/zongzhu/` 和各板目录 |
 | 后端 | `xiaozhi-esp32-server/main/xiaozhi-server/core/` 下的这几处：<br>`gateway/`：网关和网关页面；点歌在 `gateway/skills/music/`，小米音箱在 `gateway/xiaoai/`，固件发布在 `gateway/releases.py`<br>`handle/grokBot*.py`：Bot 的提交和回复<br>`utils/asr_text.py`：热词和纠错 |
-| 小米音箱这一边 | `zongzhu-speaker/`：补丁、Client 源码和刷机、安装脚本 |
+| 小米音箱这一边 | `xiaoai-speaker/`：补丁、Client 源码和刷机、安装脚本 |
 | 小纸壳机器人 | `cardboard-teaching/`：模块测试和舵机校准程序的源码、接线图和纸板模板脚本；编好的在 `firmware/cardboard-teaching-0.4/` |
 | 其他 | `web/`（网页刷机）、`tools/`（编译、发布固件、改唤醒词）、`deploy/`（服务器、Docker）、`examples/`、`docs/` |
 

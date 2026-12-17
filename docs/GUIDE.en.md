@@ -109,7 +109,7 @@ speaker (patched firmware + Client) --WebSocket 4399--> Zongzhu backend (core/ga
 - **On the speaker**: the patched firmware enables SSH, turns off Xiaomi's automatic updates and runs `/data/init.sh` at boot; the open-xiaoai Client hands the microphone and playback to the backend.
 - **In the backend**: the wake word is spotted in the backend (sherpa-onnx); after that the speaker uses the same recognition, gateway and TTS as a board. The speaker records 4 channels: 3 microphones plus what the speaker itself is playing. The backend uses only the microphones, so you can wake it while it speaks, and it starts listening only after the speaker has really finished and the echo has died down, so it doesn't take its own voice for yours. The gateway page lists it as "小米音箱 Pro"; its card shows the model, system version, boot slot and volume, lets you set the volume, play / pause, make it say something and interrupt XiaoAI, and is where you change its wake words.
 
-Steps (flashing and Client details in [zongzhu-speaker/README.md](../zongzhu-speaker/README.md), Chinese):
+Steps (flashing and Client details in [xiaoai-speaker/README.md](../xiaoai-speaker/README.md), Chinese):
 
 1. Check the speaker's version and find the matching official package with `ota_query.py`.
 2. `build_image.sh` patches and repacks it, and checks that only the 8 patched files changed.
@@ -327,7 +327,7 @@ These builds default to the official XiaoZhi OTA server. To build in your own ba
 | `web/` | The web flasher and the macOS backend installer `install-mac.sh`, published to GitHub Pages on every push to main |
 | `deploy/` | Deploying the backend to a public Linux server (Caddy, systemd, server config) |
 | `tools/` | `build_firmware.py` (builds with the OTA URL, packages, flashes), `build_web.py` (assembles the site), `autostart.sh` (start at login), `local_music_setup.sh` (downloads go-music-dl and mpv), `verify/` (end-to-end checks), `asr-bench/` (recognizer comparison) |
-| `zongzhu-speaker/` | The speaker side: patches, the Client source and the flashing and install scripts; see its README. The backend code that connects the speaker is in `core/gateway/xiaoai/` |
+| `xiaoai-speaker/` | The speaker side: patches, the Client source and the flashing and install scripts; see its README. The backend code that connects the speaker is in `core/gateway/xiaoai/` |
 | `local-music/` | Programs downloaded by `local_music_setup.sh` and go-music-dl's data (including sign-in cookies); local only, not in Git |
 | `examples/` | Config templates without real credentials |
 | `docs/` | This guide and per-board notes, indexed in [docs/README.md](README.md) (Chinese) |

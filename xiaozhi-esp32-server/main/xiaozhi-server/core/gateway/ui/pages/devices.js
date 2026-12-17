@@ -11,6 +11,8 @@ const slider = (label, action, dev, value, off) => `<label>${label}</label>
   <input type="range" min="0" max="100" value="${value ?? 50}" data-act="${action}" data-dev="${esc(dev || "")}" ${off ? "disabled" : ""}>
   <output>${value ?? "—"}</output>`;
 
+const infoTip = text => `<span class="info-tip" tabindex="0" aria-label="${esc(text)}">i<span class="tip-box">${esc(text)}</span></span>`;
+
 let uploadFor = "";
 
 function openVoicePackModal(pack = null) {
@@ -106,10 +108,80 @@ export function initDevices() {
     if (e.target.id === "tts-preset") {
       const custom = document.getElementById("tts-custom");
       if (custom && e.target.value) custom.value = e.target.value;
+      return;
+    }
+    if (e.target.id === "mac-out-sel" && e.target.value) {
+      act("mac_audio_output", "", { target: e.target.value });
+      return;
+    }
+    if (e.target.dataset.abLatency) {
+      const key = e.target.dataset.abKey || "";
+      const preset = (state.data?.audio_bridge?.latency_presets || []).find(p => p.id === e.target.value);
+      if (preset && preset.prebuffer_ms != null) {
+        const preEl = document.getElementById(`ab-pre-${key}`);
+        const bufEl = document.getElementById(`ab-buf-${key}`);
+        const maxEl = document.getElementById(`ab-max-${key}`);
+        if (preEl) preEl.value = String(preset.prebuffer_ms);
+        if (bufEl) bufEl.value = String(preset.buffer_ms);
+        if (maxEl) maxEl.value = String(preset.max_buffer_ms);
+      }
+      if (e.target.dataset.abRunning === "1") {
+        const dev = e.target.dataset.dev || "";
+        const srcEl = document.getElementById(e.target.dataset.src || "");
+        act("speaker_audio_start", dev, {
+          source: srcEl ? srcEl.value : "",
+          latency: e.target.value,
+        });
+      }
     }
   });
 
   document.addEventListener("click", e => {
+    const macOutBtn = e.target.closest("button[data-mac-out]");
+    if (macOutBtn) {
+      const target = macOutBtn.dataset.macOut || document.getElementById("mac-out-sel")?.value || "";
+      return act("mac_audio_output", "", { target });
+    }
+    const abStart = e.target.closest("button[data-ab-start]");
+    if (abStart) {
+      const k = abStart.dataset.abKey || "";
+      const srcEl = document.getElementById(`ab-src-${k}`);
+      const latEl = document.getElementById(`ab-lat-${k}`);
+      const preEl = document.getElementById(`ab-pre-${k}`);
+      const bufEl = document.getElementById(`ab-buf-${k}`);
+      const maxEl = document.getElementById(`ab-max-${k}`);
+      const dlyEl = document.getElementById(`ab-dly-${k}`);
+      const swEl = document.getElementById(`ab-sw-${k}`);
+      return act("speaker_audio_start", abStart.dataset.dev || "", {
+        source: srcEl ? srcEl.value : "",
+        latency: latEl ? latEl.value : "",
+        prebuffer_ms: preEl ? Number(preEl.value) : undefined,
+        buffer_ms: bufEl ? Number(bufEl.value) : undefined,
+        max_buffer_ms: maxEl ? Number(maxEl.value) : undefined,
+        extra_delay_ms: dlyEl ? Number(dlyEl.value) : undefined,
+        auto_switch_output: swEl ? Boolean(swEl.checked) : undefined,
+      });
+    }
+    const abSave = e.target.closest("button[data-ab-save]");
+    if (abSave) {
+      const k = abSave.dataset.abKey || "";
+      const srcEl = document.getElementById(`ab-src-${k}`);
+      const latEl = document.getElementById(`ab-lat-${k}`);
+      const preEl = document.getElementById(`ab-pre-${k}`);
+      const bufEl = document.getElementById(`ab-buf-${k}`);
+      const maxEl = document.getElementById(`ab-max-${k}`);
+      const dlyEl = document.getElementById(`ab-dly-${k}`);
+      const swEl = document.getElementById(`ab-sw-${k}`);
+      return act("set_audio_bridge_settings", "", {
+        source: srcEl ? srcEl.value : "",
+        latency_mode: latEl ? latEl.value : "low",
+        prebuffer_ms: Number(preEl?.value ?? 50),
+        buffer_ms: Number(bufEl?.value ?? 50),
+        max_buffer_ms: Number(maxEl?.value ?? 120),
+        extra_delay_ms: Number(dlyEl?.value ?? 0),
+        auto_switch_output: swEl ? Boolean(swEl.checked) : true,
+      });
+    }
     if (e.target.closest("button[data-vp-new]")) {
       openVoicePackModal(null);
       return;
@@ -217,19 +289,35 @@ async function uploadFirmware(device, file, force = false) {
 
 export function renderMusic() {
   const m = state.data.music || {};
+  const ab = state.data.audio_bridge || {};
+  const outDevs = ab.output_devices || [];
+  const defOut = ab.default_output;
   const on = canControl();
   const now = m.title ? `${esc(m.artist)}的${esc(m.title)}` : "没有在放歌";
   const pill = { playing: `<span class="pill ok">正在放</span>`, paused: `<span class="pill">已暂停</span>` }[m.state] || "";
-  document.getElementById("music").innerHTML = `<h3>点歌（这台 Mac）</h3>
-    <div class="sub">歌在这台 Mac 上放，板子待机也能控制。</div>
-    <dl class="kv"><dt>现在</dt><dd>${now} ${pill}</dd></dl>
-    ${on ? `<div class="btns">
-      <button class="btn" data-act="music_previous">⏮ 上一首</button>
-      ${m.state === "paused" ? `<button class="btn" data-act="music_resume">▶ 继续</button>`
-        : `<button class="btn" data-act="music_pause" ${m.state === "playing" ? "" : "disabled"}>⏸ 暂停</button>`}
-      <button class="btn" data-act="music_next" ${m.title ? "" : "disabled"}>下一首 ⏭</button>
-      <button class="btn" data-act="music_stop" ${m.title ? "" : "disabled"}>⏹ 停止</button></div>
-    <div class="ctl">${slider("电脑音量", "mac_volume", "", m.mac_volume)}</div>` : ""}`;
+  const outOpts = outDevs.map(d =>
+    `<option value="${esc(d.uid)}" ${d.default ? "selected" : ""}>${esc(d.name)}${d.default ? "（当前输出）" : ""}</option>`
+  ).join("");
+  const el = document.getElementById("music");
+  keepTyping(el, () => {
+    el.innerHTML = `<h3>点歌与声音输出（这台 Mac）</h3>
+      <div class="sub">歌在这台 Mac 上放，板子待机也能控制；可在下方直接切换 Mac 系统的默认音频输出设备。</div>
+      <dl class="kv">
+        <dt>正在放</dt><dd>${now} ${pill}</dd>
+        ${defOut ? `<dt>当前输出</dt><dd><b>${esc(defOut.name)}</b></dd>` : ""}
+      </dl>
+      ${on ? `<div class="btns">
+        <button class="btn" data-act="music_previous">⏮ 上一首</button>
+        ${m.state === "paused" ? `<button class="btn" data-act="music_resume">▶ 继续</button>`
+          : `<button class="btn" data-act="music_pause" ${m.state === "playing" ? "" : "disabled"}>⏸ 暂停</button>`}
+        <button class="btn" data-act="music_next" ${m.title ? "" : "disabled"}>下一首 ⏭</button>
+        <button class="btn" data-act="music_stop" ${m.title ? "" : "disabled"}>⏹ 停止</button></div>
+      <div class="ctl">${slider("电脑音量", "mac_volume", "", m.mac_volume)}</div>
+      ${outDevs.length ? `<div class="say" style="margin-top:8px;flex-wrap:wrap;gap:8px">
+        <select id="mac-out-sel" data-keep style="flex:1;min-width:180px;padding:5px 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:inherit">${outOpts}</select>
+        <button class="btn" data-mac-out="">切换系统输出</button>
+      </div>` : ""}` : ""}`;
+  });
 }
 
 function speakerWakeEditor() {
@@ -239,6 +327,74 @@ function speakerWakeEditor() {
       <button class="btn" data-act="set_speaker_wake_words" data-from="wake-speaker">保存</button></div>
     <p class="note">几个词用顿号或逗号隔开，最多 10 个；改完马上生效，不用重启。「智能体」页里每个 AI 的呼名也能直接唤醒音箱。
       ${st.skipped && st.skipped.length ? `<b>唤醒词模型认不了：${esc(joinWords(st.skipped))}</b>，音箱不会被它们唤醒。` : ""}</p>`;
+}
+
+function audioBridgeSection(b, off) {
+  const ab = state.data.audio_bridge || {};
+  const devices = ab.devices || [];
+  const activeHere = Boolean(ab.running && (!ab.device_id || ab.device_id.toLowerCase().endsWith(String(b.id || "").toLowerCase())));
+  const dev = esc(b.id);
+  const key = dev.replace(/\W/g, "");
+  const selId = "ab-src-" + key;
+  const latId = "ab-lat-" + key;
+  const preId = "ab-pre-" + key;
+  const bufId = "ab-buf-" + key;
+  const maxId = "ab-max-" + key;
+  const dlyId = "ab-dly-" + key;
+  const swId = "ab-sw-" + key;
+  const curLat = ab.latency_mode || "low";
+  const preMs = ab.prebuffer_ms ?? 50;
+  const bufMs = ab.buffer_ms ?? 50;
+  const maxMs = ab.max_buffer_ms ?? 120;
+  const dlyMs = ab.extra_delay_ms ?? 0;
+  const autoSw = ab.auto_switch_output !== false;
+  const presets = ab.latency_presets || [
+    { id: "low", label: "看视频低延迟（约 120 ms）", prebuffer_ms: 50, buffer_ms: 50, max_buffer_ms: 120 },
+    { id: "balanced", label: "均衡模式（约 180 ms）", prebuffer_ms: 80, buffer_ms: 90, max_buffer_ms: 180 },
+    { id: "stable", label: "抗抖动听歌（约 340 ms）", prebuffer_ms: 140, buffer_ms: 200, max_buffer_ms: 320 },
+    { id: "custom", label: "自定义参数" },
+  ];
+  const badge = activeHere
+    ? (ab.paused
+        ? `<span class="pill warn">语音让路暂停中</span>`
+        : ab.peer_connected
+      ? (ab.nonzero_frames > 0
+          ? `<span class="pill ok">推流中 · ${ab.frames_sent || 0} 帧（有声）</span>`
+          : `<span class="pill warn">推流中 · ${ab.frames_sent || 0} 帧（全静音）</span>`)
+      : `<span class="pill warn">等待音箱 UDP 连入（端口 ${ab.udp_port || 4400}）</span>`)
+    : `<span class="pill">未开启</span>`;
+  const opts = devices.length
+    ? devices.map(d => `<option value="${esc(d.index)}" ${ab.source_index === d.index || (!ab.source_index && d.virtual) ? "selected" : ""}>${esc(d.name)}${d.virtual ? "（推荐虚拟声卡）" : ""}</option>`).join("")
+    : `<option value="">未检测到虚拟声卡（请先安装 BlackHole 2ch）</option>`;
+  const latOpts = presets.map(p => `<option value="${esc(p.id)}" ${curLat === p.id ? "selected" : ""}>${esc(p.label)}</option>`).join("");
+  const defOutName = ab.default_output?.name ? `当前 Mac 输出：<b>${esc(ab.default_output.name)}</b>。` : "";
+  const hint = !ab.ffmpeg_ok
+    ? "本机未找到 ffmpeg，请先安装。"
+    : !ab.blackhole_ok
+      ? "未检测到 BlackHole 虚拟声卡：请在 Mac 上运行 brew install --cask blackhole-2ch 后，将 Mac 系统输出切到 BlackHole / 多输出设备。"
+      : `${defOutName}若声音比画面<b>慢</b>，实时全局推流无法对未播放音频做“负数提前”，请把「预热 / ALSA 缓冲」往下调（最低可试 30+40 ms）或仅在本地播放器（如 IINA/mpv）设负偏移；若声音比画面<b>快</b>，可调高「额外正延时 (+ms)」。`;
+  return `<h4>无线音频推流（替代连接器 · 阶段 1） ${badge}</h4>
+    <div class="say" style="flex-wrap:wrap;gap:8px">
+      <select id="${selId}" data-keep ${off || !devices.length ? "disabled" : ""} style="flex:1;min-width:150px;padding:5px 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:inherit">${opts}</select>
+      <select id="${latId}" data-keep data-ab-latency="1" data-ab-key="${key}" data-ab-running="${activeHere ? "1" : "0"}" data-dev="${dev}" data-src="${selId}" ${off ? "disabled" : ""} style="padding:5px 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:inherit">${latOpts}</select>
+      ${activeHere
+        ? `<button class="btn danger" data-act="speaker_audio_stop" data-dev="${dev}" ${off}>停止推流</button>`
+        : `<button class="btn primary" data-ab-start="1" data-ab-key="${key}" data-dev="${dev}" ${off || !devices.length ? "disabled" : ""}>开始无线推流</button>`}
+    </div>
+    <div class="form" style="margin-top:8px">
+      <label><span class="lbl-row">预热缓冲 (20–300 ms) ${infoTip("音箱开播前先积攒多少毫秒音频再出声。数值越小延迟越低，但 Wi-Fi 突发抖动超过此值时容易断音或出现杂音；看视频建议 40–60 ms，弱网听歌可设 120–150 ms。")}</span><input id="${preId}" type="number" min="20" max="300" step="10" data-keep value="${preMs}"></label>
+      <label><span class="lbl-row">音箱 ALSA 缓冲 (30–300 ms) ${infoTip("音箱底层播放器 aplay 的硬件缓冲大小。数值越大越不容易出现 underrun 滋啦杂音，但会直接叠加到总延迟上；看视频建议 40–60 ms，听歌可设 150–200 ms。")}</span><input id="${bufId}" type="number" min="30" max="300" step="10" data-keep value="${bufMs}"></label>
+      <label><span class="lbl-row">最大缓存上限 (60–500 ms) ${infoTip("音箱抖动队列最多允许积压的毫秒数。网络卡顿恢复后若积压超过此上限，会主动丢弃最旧的帧以防止延迟越拖越大（需至少比预热缓冲大 30 ms）。")}</span><input id="${maxId}" type="number" min="60" max="500" step="10" data-keep value="${maxMs}"></label>
+      <label><span class="lbl-row">额外正延时 (0–500 ms) ${infoTip("在 Mac 发送端人为把声音往后推迟的毫秒数。仅用于“声音比电视画面快”时对齐口型；若声音比画面慢，无法设为负数，请调低左侧「预热缓冲」和「ALSA 缓冲」。")}</span><input id="${dlyId}" type="number" min="0" max="500" step="10" data-keep value="${dlyMs}"></label>
+    </div>
+    <div class="btns" style="align-items:center;justify-content:space-between;flex-wrap:wrap">
+      <label style="display:flex;align-items:center;gap:6px;font-size:.9rem;margin:0">
+        <input id="${swId}" type="checkbox" data-keep ${autoSw ? "checked" : ""}>
+        推流时自动切到 BlackHole，停止后自动切回原设备
+      </label>
+      <button class="btn" data-ab-save="1" data-ab-key="${key}">保存缓冲与延时设置</button>
+    </div>
+    ${ab.last_error ? `<p class="note" style="color:var(--bad)">${esc(ab.last_error)}</p>` : `<p class="note">${hint}</p>`}`;
 }
 
 function speakerControls(b, s) {
@@ -255,6 +411,7 @@ function speakerControls(b, s) {
     </div>
     <div class="say"><input id="${box}" data-keep maxlength="100" placeholder="让音箱说一句话（最多 100 字），回车发送" ${off}>
       <button class="btn" data-act="speaker_say" data-dev="${dev}" data-from="${box}" ${off}>说</button></div>
+    ${audioBridgeSection(b, off)}
     <h4>推送地址（server.txt）</h4>
     <div class="say"><input id="srv-${dev.replace(/\W/g, "")}" data-keep value="${esc(s?.server || state.data.speaker_setup?.server || "")}" placeholder="ws://这台电脑的局域网 IP:4399" ${off}>
       <button class="btn" data-act="speaker_set_server" data-dev="${dev}" data-from="srv-${dev.replace(/\W/g, "")}"

@@ -1,9 +1,9 @@
-// 宗主后端启动器，由 tools/autostart.sh 编译进 ~/Applications/ZongzhuBackend.app。
+// HomeBot 后端启动器，由 tools/autostart.sh 编译进 ~/Applications/HomeBotBackend.app。
 //
 // launchd 直接启动 bash 时，macOS 不弹授权窗口，读“桌面”“文稿”等目录会被静默拒绝。
-// 以应用身份启动，再由它启动 start.sh，系统就会弹窗询问是否允许“宗主后端”访问。
+// 以应用身份启动，再由它启动 start.sh，系统就会弹窗询问是否允许“HomeBot 后端”访问。
 //
-// 用法：zongzhu-backend <仓库目录>。运行 <仓库目录>/start.sh，并用 caffeinate
+// 用法：homebot-backend <仓库目录>。运行 <仓库目录>/start.sh，并用 caffeinate
 // 防止 Mac 在后端运行期间空闲睡眠；收到退出信号时转给后端，后端退出后跟着退出。
 #include <errno.h>
 #include <limits.h>

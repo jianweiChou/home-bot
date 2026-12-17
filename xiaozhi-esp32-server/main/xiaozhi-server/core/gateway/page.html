@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>宗主网关</title>
+<title>xHub 语音网关</title>
 <style>
 /* Look from docs/records/gateway-mockup.html (approved 2026-10-25) */
 :root {
@@ -137,7 +137,7 @@ section[hidden] { display: none; }
 <body>
 <div class="app">
   <aside>
-    <div class="brand"><i>宗</i>宗主网关</div>
+    <div class="brand"><i>x</i>xHub</div>
     <nav id="nav"></nav>
     <div class="side-foot">
       <div id="foot-online"><span class="dot off"></span>正在连接后端…</div>
@@ -625,7 +625,7 @@ function speakerSetupCard() {
       <button class="btn" data-setup="install" ${j.state === "running" ? "disabled" : ""}>装到音箱上</button>
       <button class="btn danger" data-setup="forget">忘记旧指纹</button></div>
     ${steps}${outcome}` : ""}
-    <p class="note">先在上面「给小米音箱刷补丁固件」里刷好（或照 zongzhu-speaker/README.md 用脚本刷；会开 SSH，设 root 密码）。这里做的和 install_client.sh 一样：
+    <p class="note">先在上面「给小米音箱刷补丁固件」里刷好（或照 xiaoai-speaker/README.md 用脚本刷；会开 SSH，设 root 密码）。这里做的和 install_client.sh 一样：
       只认 OH2P，写入 Client、后端地址、token 和开机脚本，核对后启动；装过的再装一次就是更新。root 密码只用这一次，不保存；
       它经这个页面发给后端时没有加密，只在自己家的局域网里用。后端地址是自动算的${s.docker ? "（Docker 里用配置里的 IP）" : ""}，不对就改；
       电脑的 IP 会写进音箱，要在路由器上给电脑固定 IP。第一次连会记下音箱的 SSH 指纹，以后指纹变了就不连：

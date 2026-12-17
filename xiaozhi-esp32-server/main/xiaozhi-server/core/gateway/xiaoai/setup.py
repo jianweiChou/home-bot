@@ -73,7 +73,7 @@ def ensure_token(config) -> str:
 
 
 def in_docker() -> bool:
-    return Path("/.dockerenv").exists() or bool(os.environ.get("ZONGZHU_HOST_HOME"))
+    return Path("/.dockerenv").exists() or bool(os.environ.get("HOMEBOT_HOST_HOME") or os.environ.get("ZONGZHU_HOST_HOME"))
 
 
 def _configured_host(config):

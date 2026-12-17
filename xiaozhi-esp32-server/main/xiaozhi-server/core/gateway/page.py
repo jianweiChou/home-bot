@@ -11,7 +11,7 @@ from pathlib import Path
 from aiohttp import web
 
 from core.gateway import control, firmware, flow, modules, status, wake_assets
-from core.gateway.xiaoai import control as speaker_control, flash_job as speaker_flash, setup as speaker_setup
+from core.gateway.xiaoai import audio_bridge, control as speaker_control, flash_job as speaker_flash, mac_audio, setup as speaker_setup
 
 UI_DIR = Path(__file__).with_name("ui")
 PAGE = UI_DIR / "index.html"
@@ -109,7 +109,8 @@ class GatewayPageHandler:
                                  "flow": flow.view(self.config),
                                  "firmware": await asyncio.to_thread(firmware.listing),
                                  "speaker_setup": await asyncio.to_thread(speaker_setup.view, self.config),
-                                 "speaker_flash": await asyncio.to_thread(speaker_flash.view)},
+                                 "speaker_flash": await asyncio.to_thread(speaker_flash.view),
+                                 "audio_bridge": await asyncio.to_thread(audio_bridge.get_bridge().status_view)},
                                  headers=NO_STORE)
 
     def _token_ok(self, request):
@@ -176,6 +177,16 @@ class GatewayPageHandler:
                 if conn is None:
                     return web.json_response({"error": reason.replace("再马上运行", "再点")}, status=409)
                 return web.json_response(await control.board_wake_word(self.config, conn, body.get("value")))
+            if action == "mac_audio_output":
+                val = body.get("value")
+                target = str(val.get("target", "") if isinstance(val, dict) else (val or "")).strip()
+                switched = await asyncio.to_thread(mac_audio.set_default_output, target)
+                return web.json_response({"message": f"Mac 系统声音输出已切换为：{switched['name']}", "output": switched})
+            if action == "set_audio_bridge_settings":
+                val = body.get("value")
+                if not isinstance(val, dict):
+                    return web.json_response({"error": "设置格式不对"}, status=400)
+                return web.json_response(await audio_bridge.get_bridge().update_settings(val))
             if action in control.SETTING_ACTIONS:
                 return web.json_response(await control.settings_action(self.config, action, body.get("value")))
             if action in speaker_flash.ACTIONS:

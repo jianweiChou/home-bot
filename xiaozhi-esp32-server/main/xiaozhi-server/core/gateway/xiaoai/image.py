@@ -1,4 +1,4 @@
-"""网关页面刷音箱之前做补丁镜像（G25 ③ 第 2 步）：zongzhu-speaker/README.md 第 2、3 步，由后端做，不碰音箱。
+"""网关页面刷音箱之前做补丁镜像（G25 ③ 第 2 步）：xiaoai-speaker/README.md 第 2、3 步，由后端做，不碰音箱。
 
 1. 查官方包：小米升级接口（https，照 firmware/ota_query.py，不用登录、不用 SN）按音箱现在的版本给出
    currentInfo 的下载地址、MD5、大小；没有这个版本就报错（先在米家 App 里升到最新）。
@@ -25,7 +25,7 @@ OTA_SALT = "8007236f-a2d6-4847-ac83-c49395ad6d65"  # open-xiaoai client-patch/sr
 MODEL = "OH2P"
 TESTED = ("1.62.2",)
 WORK = Path("data") / "xiaoai-flash"  # 相对后端目录
-BUILD_SCRIPT = REPO / "zongzhu-speaker" / "firmware" / "build_image.sh"
+BUILD_SCRIPT = REPO / "xiaoai-speaker" / "firmware" / "build_image.sh"
 FIRMWARE_HOST = "cdn.cnbj1.fds.api.mi-img.com"
 _VERSION = re.compile(r"\d{1,3}(\.\d{1,3}){1,3}")
 _FIRMWARE_NAME = re.compile(r"mico_all_[0-9a-f]{6,32}_[\d.]+\.bin")

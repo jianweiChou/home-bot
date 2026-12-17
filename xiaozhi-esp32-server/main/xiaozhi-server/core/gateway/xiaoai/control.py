@@ -14,11 +14,12 @@ import asyncio
 from config.logger import setup_logging
 from core.gateway.control import ControlError
 from core.gateway import status
-from core.gateway.xiaoai import info, install, prompts
+from core.gateway.xiaoai import audio_bridge, info, install, prompts
 
 ACTIONS = {
     "speaker_volume", "speaker_play", "speaker_pause",
     "speaker_say", "speaker_stop_xiaoai", "speaker_set_server",
+    "speaker_audio_start", "speaker_audio_stop",
 }
 STOP_XIAOAI = ("killall tts_play.sh miplayer 2>/dev/null; mphelper pause; "
                "ubus call pnshelper event_notify '{\"src\":3,\"event\":7}'; sleep 0.1; "
@@ -96,6 +97,21 @@ async def act(config, device, action, value):
         await speaker.interrupt()  # 正在说别的就先停下
         speaker.player.add(pcm)
         message = f"音箱在念：{text}"
+    elif action == "speaker_audio_start":
+        if isinstance(value, dict):
+            source = str(value.get("source", "")).strip()
+            latency = str(value.get("latency", "")).strip()
+            kwargs = {"source": source}
+            if latency:
+                kwargs["latency"] = latency
+            for key in ("prebuffer_ms", "buffer_ms", "max_buffer_ms", "extra_delay_ms", "auto_switch_output"):
+                if key in value and value[key] is not None and value[key] != "":
+                    kwargs[key] = value[key]
+        else:
+            kwargs = {"source": str(value or "").strip()}
+        return await audio_bridge.get_bridge().start(device_id, link, speaker, **kwargs)
+    elif action == "speaker_audio_stop":
+        return await audio_bridge.get_bridge().stop(device_id)
     else:
         raise ControlError(f"不认识的操作 {action}")
     # 音量这些马上重读一次，不用等定时读；在后台读，不让页面等（读一次要在音箱上再跑一条命令）

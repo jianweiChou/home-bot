@@ -95,7 +95,7 @@ class WebhookSession(AgentSession):
         secret = cfg["webhook_secret"]
         timeout = cfg["timeout_seconds"]
         headers_in = getattr(self.conn, "headers", None) or {}
-        device_id = str(headers_in.get("device-id") or getattr(self.conn, "device_id", "") or "zongzhu-speaker")
+        device_id = str(headers_in.get("device-id") or getattr(self.conn, "device_id", "") or "xiaoai-speaker")
         device_name = str(cfg["device_name"] or headers_in.get("device-name") or "客厅音箱").strip()
 
         req_headers = {

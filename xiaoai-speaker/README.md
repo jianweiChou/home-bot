@@ -1,4 +1,4 @@
-# zongzhu-speaker：让小米音箱接入宗主
+# xiaoai-speaker：让小米音箱接入 HomeBot
 
 把小米智能音箱 Pro（OH2P）变成宗主的一块"没有屏幕的板子"：喊"宗主"（或 AI 的呼名），音箱回"在"，后面的话交给 Bot，回答从音箱里念出来；念的时候喊"宗主"能打断。小爱同学照常能用。
 
@@ -48,7 +48,7 @@
 - 晶晨（Amlogic）刷机工具 `update`（macOS 版），来自 [khadas/utils](https://github.com/khadas/utils) 的 `aml-flash-tool/tools/macos/update`。它是 Amlogic 的程序，本仓库不带。下载后放到 `firmware/tools/update` 并 `chmod +x`；我们用的那份 SHA-256 是 `19f37cc129d061512c24bffbbad3a51355d976c12d6091366fe7dfce3c949b30`（v1.7.5）。
 - 已经能跑的宗主后端（见 [docs/GUIDE.md](../docs/GUIDE.md)）。
 
-下面的命令都在本目录（`zongzhu-speaker/`）里运行。生成的文件放在 `work/`，不会进 git。
+下面的命令都在本目录（`xiaoai-speaker/`）里运行。生成的文件放在 `work/`，不会进 git。
 
 ## 1. 确认版本
 
@@ -134,7 +134,7 @@ bash client/build_client.sh            # 输出 work/client/client
 python3 -c "import secrets; print(secrets.token_urlsafe(24))" > work/token.txt && chmod 600 work/token.txt
 ```
 
-Client 源码在 `client/client-rust/`，来自 [coderzc/open-xiaoai](https://github.com/coderzc/open-xiaoai) 的 `14e1034`。它比原版多一处：连接时带 token。在 Mac 上编译出来的 SHA-256 是 `ec2a78a80d3ea71b8df584526a332b1872fc65aecd15f89aaee7b96ccb7101bd`，你编出来应该一样。
+Client 源码在 `client/client-rust/`，来自 [coderzc/open-xiaoai](https://github.com/coderzc/open-xiaoai) 的 `14e1034`，在此基础上扩展了连接 token 与低延迟 UDP `XAUD` 音频接收。在 Mac 上编译出来的 SHA-256 是 `f3a7f82f06533a32d84a5e4c460b2ab0ac88b4b54db51aec6f591d6c57e328ca`，你编出来应该一样。
 
 ## 7. 在后端里打开音箱接入
 

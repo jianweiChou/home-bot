@@ -1,5 +1,5 @@
 #!/bin/bash
-# 宗主后端开机自启（macOS launchd，用户级）。
+# HomeBot 后端开机自启（macOS launchd，用户级）。
 #
 # 用法：bash tools/autostart.sh enable|disable|restart|status
 #   enable   登录后自动启动后端，进程退出后自动拉起；马上启动并等服务可访问
@@ -7,8 +7,8 @@
 #   restart  重启后台服务（更新代码、改配置后）
 #   status   自检：自启、端口、OTA、配置里的 IP、Webhook 配置。有异常时退出码为 1
 #
-# launchd 启动的是 ~/Applications/ZongzhuBackend.app（由 tools/launcher.c 编译），再由它运行
-# start.sh：仓库在“桌面”“文稿”等受保护目录时，macOS 才会弹窗询问是否允许“宗主后端”访问。
+# launchd 启动的是 ~/Applications/HomeBotBackend.app（由 tools/launcher.c 编译），再由它运行
+# start.sh：仓库在“桌面”“文稿”等受保护目录时，macOS 才会弹窗询问是否允许“HomeBot 后端”访问。
 # 后端运行期间用 caffeinate -i 防止 Mac 空闲睡眠（合盖仍会睡眠）。
 # 日志：logs/backend.stdout.log、logs/backend.stderr.log。
 # 一个用户只有一份自启文件，指向最后一次运行 enable 的那份安装。
@@ -17,13 +17,15 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 SERVER="$ROOT/xiaozhi-esp32-server/main/xiaozhi-server"
 CONFIG="$SERVER/data/.config.yaml"
-LABEL="com.zongzhu.backend"
+LABEL="com.homebot.backend"
+LEGACY_LABEL="com.zongzhu.backend"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+LEGACY_PLIST="$HOME/Library/LaunchAgents/$LEGACY_LABEL.plist"
 DOMAIN="gui/$(id -u)"
 OUT_LOG="$ROOT/logs/backend.stdout.log"
 ERR_LOG="$ROOT/logs/backend.stderr.log"
-APP="$HOME/Applications/ZongzhuBackend.app"
-APP_BIN="$APP/Contents/MacOS/zongzhu-backend"
+APP="$HOME/Applications/HomeBotBackend.app"
+APP_BIN="$APP/Contents/MacOS/homebot-backend"
 
 ok()   { printf '  \033[32m正常\033[0m  %s\n' "$*"; }
 bad()  { printf '  \033[31m异常\033[0m  %s\n' "$*"; FAILED=1; }
@@ -68,15 +70,16 @@ build_app() {
 <plist version="1.0">
 <dict>
   <key>CFBundleIdentifier</key><string>$LABEL</string>
-  <key>CFBundleName</key><string>宗主后端</string>
-  <key>CFBundleDisplayName</key><string>宗主后端</string>
-  <key>CFBundleExecutable</key><string>zongzhu-backend</string>
+  <key>CFBundleName</key><string>HomeBot 后端</string>
+  <key>CFBundleDisplayName</key><string>HomeBot 后端</string>
+  <key>CFBundleExecutable</key><string>homebot-backend</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>LSUIElement</key><true/>
-  <key>NSDesktopFolderUsageDescription</key><string>宗主后端要读取桌面上的项目目录来运行语音后端。</string>
-  <key>NSDocumentsFolderUsageDescription</key><string>宗主后端要读取文稿里的项目目录来运行语音后端。</string>
-  <key>NSDownloadsFolderUsageDescription</key><string>宗主后端要读取下载里的项目目录来运行语音后端。</string>
+  <key>NSDesktopFolderUsageDescription</key><string>HomeBot 后端要读取桌面上的项目目录来运行语音后端。</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>HomeBot 后端要读取文稿里的项目目录来运行语音后端。</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>HomeBot 后端要读取下载里的项目目录来运行语音后端。</string>
+  <key>NSMicrophoneUsageDescription</key><string>HomeBot 后端需要读取虚拟声卡或音频输入设备以无线推流到音箱。</string>
 </dict>
 </plist>
 EOF
@@ -116,7 +119,7 @@ EOF
 wait_ready() {
   local port i
   port="$(http_port)"
-  echo "等待服务启动 ...（如果弹出“宗主后端”想访问文件夹的窗口，请点“允许”）"
+  echo "等待服务启动 ...（如果弹出“HomeBot 后端”想访问文件夹的窗口，请点“允许”）"
   for ((i = 0; i < 90; i++)); do
     if ota_up "$port"; then
       echo "服务已启动：http://127.0.0.1:$port/xiaozhi/ota/"
@@ -127,8 +130,8 @@ wait_ready() {
   printf '\033[31m服务 180 秒内没有启动成功。\033[0m 最近的报错（%s）：\n' "$ERR_LOG" >&2
   tail -n 15 "$ERR_LOG" >&2 2>/dev/null || true
   if grep -q 'Operation not permitted' "$ERR_LOG" 2>/dev/null; then
-    echo "macOS 没有允许“宗主后端”读取这个目录（${ROOT}）。" >&2
-    echo "到 系统设置 → 隐私与安全性 → 文件与文件夹 → 宗主后端，打开对应的文件夹，然后运行 restart。" >&2
+    echo "macOS 没有允许“HomeBot 后端”读取这个目录（${ROOT}）。" >&2
+    echo "到 系统设置 → 隐私与安全性 → 文件与文件夹 → HomeBot 后端，打开对应的文件夹，然后运行 restart。" >&2
   fi
   return 1
 }
@@ -143,6 +146,8 @@ enable() {
     echo "自启原来指向 $(owner)，改为指向这里：$ROOT"
   fi
   launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+  launchctl bootout "$DOMAIN/$LEGACY_LABEL" 2>/dev/null || true
+  rm -f "$LEGACY_PLIST"
   build_app
   mkdir -p "$ROOT/logs"
   : > "$ERR_LOG"
@@ -157,7 +162,8 @@ disable() {
     die "自启指向另一份安装（$(owner)），没有改动。请在那份安装里运行 disable。"
   fi
   launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
-  rm -f "$PLIST"
+  launchctl bootout "$DOMAIN/$LEGACY_LABEL" 2>/dev/null || true
+  rm -f "$PLIST" "$LEGACY_PLIST"
   echo "已停止后台服务，并取消开机自启。"
 }
 
@@ -175,7 +181,7 @@ status() {
   FAILED=0
   local port wsp url host ip local_name webhook mode
   port="$(http_port)"; wsp="$(ws_port)"
-  echo "宗主后端自检（${ROOT}）"
+  echo "HomeBot 后端自检（${ROOT}）"
 
   if mine; then
     ok "开机自启已开启"
@@ -213,7 +219,7 @@ status() {
   fi
 
   if [ -s "$ERR_LOG" ] && grep -q 'Operation not permitted' "$ERR_LOG" 2>/dev/null; then
-    note "${ERR_LOG} 里有 Operation not permitted：到 系统设置 → 隐私与安全性 → 文件与文件夹 → 宗主后端 打开对应文件夹，再运行 restart"
+    note "${ERR_LOG} 里有 Operation not permitted：到 系统设置 → 隐私与安全性 → 文件与文件夹 → HomeBot 后端 打开对应文件夹，再运行 restart"
   fi
   return "$FAILED"
 }

@@ -9,6 +9,7 @@ use open_xiaoai::base::AppError;
 use open_xiaoai::base::VERSION;
 use open_xiaoai::services::audio::play::AudioPlayer;
 use open_xiaoai::services::audio::record::AudioRecorder;
+use open_xiaoai::services::audio::udp_stream::{UdpAudioConfig, UdpAudioManager};
 use open_xiaoai::services::connect::data::{Event, Request, Response, Stream};
 use open_xiaoai::services::connect::handler::MessageHandler;
 use open_xiaoai::services::connect::message::{MessageManager, WsStream};
@@ -51,6 +52,7 @@ impl AppClient {
 
     pub async fn run(&mut self) {
         let url = std::env::args().nth(1).expect("❌ 请输入服务器地址");
+        UdpAudioManager::instance().set_server_host(&url).await;
         println!("✅ 已启动");
         loop {
             let Ok(ws_stream) = self.connect(&url).await else {
@@ -81,6 +83,8 @@ impl AppClient {
         rpc.add_command("run_shell", run_shell).await;
         rpc.add_command("start_play", start_play).await;
         rpc.add_command("stop_play", stop_play).await;
+        rpc.add_command("start_udp_audio", start_udp_audio).await;
+        rpc.add_command("stop_udp_audio", stop_udp_audio).await;
         rpc.add_command("start_recording", start_recording).await;
         rpc.add_command("stop_recording", stop_recording).await;
 
@@ -111,6 +115,7 @@ impl AppClient {
 
     async fn dispose(&mut self) {
         MessageManager::instance().dispose().await;
+        UdpAudioManager::instance().stop().await;
         let _ = AudioPlayer::instance().stop().await;
         let _ = AudioRecorder::instance().stop_recording().await;
         self.instruction_monitor.stop().await;
@@ -125,6 +130,7 @@ async fn get_version(_: Request) -> Result<Response, AppError> {
 }
 
 async fn start_play(request: Request) -> Result<Response, AppError> {
+    UdpAudioManager::instance().stop().await;
     let config = request
         .payload
         .and_then(|payload| serde_json::from_value::<AudioConfig>(payload).ok());
@@ -134,6 +140,18 @@ async fn start_play(request: Request) -> Result<Response, AppError> {
 
 async fn stop_play(_: Request) -> Result<Response, AppError> {
     AudioPlayer::instance().stop().await?;
+    Ok(Response::success())
+}
+
+async fn start_udp_audio(request: Request) -> Result<Response, AppError> {
+    let payload = request.payload.ok_or("missing udp audio config")?;
+    let config = serde_json::from_value::<UdpAudioConfig>(payload)?;
+    UdpAudioManager::instance().start(config).await?;
+    Ok(Response::success())
+}
+
+async fn stop_udp_audio(_: Request) -> Result<Response, AppError> {
+    UdpAudioManager::instance().stop().await;
     Ok(Response::success())
 }
 

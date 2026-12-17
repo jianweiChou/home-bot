@@ -229,8 +229,11 @@ class SpeakerDevice:
         self.mic.clear()
 
     async def close(self):
+        from core.gateway.xiaoai import audio_bridge
+
         self.watch.cancel()
         self.player.close()
+        await audio_bridge.get_bridge().on_speaker_disconnected(self.device_id)
         if self.handler and self.connected():
             await self.handler.close(self.socket)
 
@@ -242,6 +245,9 @@ class SpeakerDevice:
         没发出去的不发了；已经发到音箱的也让它停掉（stop_play 结束 aplay，下次放再起）：
         2026-11-02 录音，只清这边的话被打断的回答在音箱上还接着放了约 2 秒。
         """
+        from core.gateway.xiaoai import audio_bridge
+
+        await audio_bridge.get_bridge().on_speaker_busy(self.device_id)
         speaking = self.state == "speaking"
         playing = self.player.busy()
         if speaking and self.connected():
@@ -259,6 +265,9 @@ class SpeakerDevice:
     async def start_listening(self, expect_playback=True):
         """唤醒以后：连后端、发 listen start。expect_playback：刚让音箱回了"在"，
         要等录音里出现它、放完、回声过去（ECHO_TAIL）才开始发麦克风"""
+        from core.gateway.xiaoai import audio_bridge
+
+        await audio_bridge.get_bridge().on_speaker_busy(self.device_id)
         if not await self.connect():
             return
         if self.call_agent:
@@ -326,6 +335,9 @@ class SpeakerDevice:
                 self.state = "thinking"
                 self.think_since = self.clock()
         elif kind == "tts" and state == "start":
+            from core.gateway.xiaoai import audio_bridge
+
+            await audio_bridge.get_bridge().on_speaker_busy(self.device_id)
             self.state = "speaking"
             self.tts_done = False
             self.mic.clear()
@@ -337,6 +349,8 @@ class SpeakerDevice:
 
     async def _watch(self):
         """说完回 idle、听太久没结果回 idle"""
+        from core.gateway.xiaoai import audio_bridge
+
         while True:
             await asyncio.sleep(0.1)
             now = self.clock()
@@ -349,10 +363,17 @@ class SpeakerDevice:
                     asyncio.create_task(self.start_listening(expect_playback=False))
                 else:
                     self.note("说完，待机")
+                    await audio_bridge.get_bridge().on_speaker_idle(self.device_id)
             elif self.state == "listening" and now - self.listen_since > LISTEN_TIMEOUT:
                 self.state = "idle"
                 self.mic.clear()
                 self.note(f"{LISTEN_TIMEOUT} 秒没听到一句话，待机")
+                await audio_bridge.get_bridge().on_speaker_idle(self.device_id)
             elif self.state == "thinking" and now - self.think_since > THINK_TIMEOUT:
                 self.state = "idle"
                 self.note(f"认出一句话后 {THINK_TIMEOUT} 秒还没开始说，待机")
+                await audio_bridge.get_bridge().on_speaker_idle(self.device_id)
+            elif self.state == "idle" and not self.player.busy():
+                bridge = audio_bridge.get_bridge()
+                if bridge.wanted and bridge.paused and bridge.device_id == self.device_id:
+                    await bridge.on_speaker_idle(self.device_id)

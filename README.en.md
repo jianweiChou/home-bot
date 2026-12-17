@@ -81,7 +81,7 @@ After you flash the open-xiaoai patched firmware, the speaker connects straight 
 
 - Say "宗主" or the Bot's name. What you say next goes to the Bot, and the answer is spoken by the speaker.
 - You can interrupt the speaker while it is speaking and ask something new. Once the new answer is done, it finishes what it was saying before.
-- Tested end to end only on the OH2P with firmware 1.62.2. Flashing can brick the speaker. The steps are in the [GUIDE](docs/GUIDE.en.md#xiaomi-smart-speaker-pro-optional); flashing details and the way back are in [zongzhu-speaker](zongzhu-speaker/README.md) (Chinese).
+- Tested end to end only on the OH2P with firmware 1.62.2. Flashing can brick the speaker. The steps are in the [GUIDE](docs/GUIDE.en.md#xiaomi-smart-speaker-pro-optional); flashing details and the way back are in [xiaoai-speaker](xiaoai-speaker/README.md) (Chinese).
 
 ### Cardboard Bot
 
@@ -162,7 +162,7 @@ If you'd rather not use the web page, want to build the firmware yourself, or th
 | [docs/README.md](docs/README.md) | Index of all docs, including board notes (Chinese) |
 | [deploy/docker/README.md](deploy/docker/README.md) | Running the backend in Docker (Chinese) |
 | [deploy/README.md](deploy/README.md) | Deploying to a public server (Chinese) |
-| [zongzhu-speaker/README.md](zongzhu-speaker/README.md) | Xiaomi Smart Speaker Pro: flashing and the Client (Chinese) |
+| [xiaoai-speaker/README.md](xiaoai-speaker/README.md) | Xiaomi Smart Speaker Pro: flashing and the Client (Chinese) |
 
 ## About this repository
 
@@ -172,7 +172,7 @@ This project's own changes are in:
 | --- | --- |
 | Firmware | `xiaozhi-esp32/main/boards/common/zongzhu/` and the board directories |
 | Backend | under `xiaozhi-esp32-server/main/xiaozhi-server/core/`:<br>`gateway/`: the gateway and its page; music in `gateway/skills/music/`, the Xiaomi speaker in `gateway/xiaoai/`, firmware releases in `gateway/releases.py`<br>`handle/grokBot*.py`: sending to the Bot and its replies<br>`utils/asr_text.py`: hotwords and corrections |
-| The speaker side | `zongzhu-speaker/`: patches, the Client source, flashing and install scripts |
+| The speaker side | `xiaoai-speaker/`: patches, the Client source, flashing and install scripts |
 | Cardboard Bot | `cardboard-teaching/`: source of the module tests and servo calibration program, plus the wiring-picture and cardboard-template scripts; built copies in `firmware/cardboard-teaching-0.4/` |
 | Everything else | `web/` (web flasher), `tools/` (building and publishing firmware, changing the wake word), `deploy/` (server, Docker), `examples/`, `docs/` |
 

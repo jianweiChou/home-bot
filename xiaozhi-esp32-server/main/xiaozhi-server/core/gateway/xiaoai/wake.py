@@ -65,7 +65,7 @@ class Spotter:
         lines = keyword_lines(words, str(model / "tokens.txt"), str(model / "bpe.model"), self.skipped)
         self.words = {label(w.strip().lower()): w.strip().lower() for w in words if w and w.strip()}
         # 关键词文件写到临时目录，建好就删：模型目录可以是只读的（Docker 里只读挂载，G21）
-        fd, keywords = tempfile.mkstemp(prefix="zongzhu-kws-", suffix=".txt")
+        fd, keywords = tempfile.mkstemp(prefix="xiaoai-kws-", suffix=".txt")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write("\n".join(lines) + "\n")

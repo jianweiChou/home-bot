@@ -139,7 +139,7 @@
 
 root 密码只用这一次，后端不保存；它经网关页面发给后端时没有加密，只在自己家的局域网里用。网关页面设了口令时，这些操作要先登录。
 
-不用网页也行：[zongzhu-speaker/README.md](../zongzhu-speaker/README.md) 里有同样做法的脚本（`build_image.sh`、`backup_readonly.sh`、`flash_slot.sh`、`install_client.sh`），以及在后端配置里打开音箱接入的写法：
+不用网页也行：[xiaoai-speaker/README.md](../xiaoai-speaker/README.md) 里有同样做法的脚本（`build_image.sh`、`backup_readonly.sh`、`flash_slot.sh`、`install_client.sh`），以及在后端配置里打开音箱接入的写法：
 
 ```yaml
 gateway:
@@ -338,7 +338,7 @@ python scripts/build.py lckfb/szpi-esp32s3 --name lichuang-dev-zongzhu          
 | `web/` | 网页刷机页面和 macOS 后端安装脚本 `install-mac.sh`，推到 main 后自动发布到 GitHub Pages |
 | `deploy/` | 把后端部署到公网 Linux 服务器（Caddy、systemd、服务器配置） |
 | `tools/` | `build_firmware.py`（编进 OTA 地址、打包、刷写）、`build_web.py`（组装网页）、`autostart.sh`（开机自启）、`local_music_setup.sh`（下载点歌用的 go-music-dl 和 mpv）、`verify/`（端到端检查）、`asr-bench/`（识别对比） |
-| `zongzhu-speaker/` | 小米音箱这一边：补丁、Client 源码和刷机、安装脚本，说明见它的 README；后端接音箱的代码在 `core/gateway/xiaoai/` |
+| `xiaoai-speaker/` | 小米音箱这一边：补丁、Client 源码和刷机、安装脚本，说明见它的 README；后端接音箱的代码在 `core/gateway/xiaoai/` |
 | `local-music/` | `local_music_setup.sh` 下载的程序和 go-music-dl 的数据（含登录 Cookie）；只在本机，不进 Git |
 | `examples/` | 不含真实凭证的配置模板 |
 | `docs/` | 本文、各板说明，目录见 [docs/README.md](README.md) |

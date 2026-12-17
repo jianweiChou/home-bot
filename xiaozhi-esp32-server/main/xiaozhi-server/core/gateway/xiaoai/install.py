@@ -1,4 +1,4 @@
-"""网关页面装 / 更新音箱上的 Client（G25 ①）：和 zongzhu-speaker/client/install_client.sh 做的一样，由后端经 SSH 做。
+"""网关页面装 / 更新音箱上的 Client（G25 ①）：和 xiaoai-speaker/client/install_client.sh 做的一样，由后端经 SSH 做。
 
 页面填音箱 IP 和 root 密码（刷补丁固件时设的），后端：
 1. SSH 连上音箱（老 dropbear 要 ssh-rsa）。第一次连记下音箱的主机密钥（data/xiaoai_known_hosts.json），
@@ -19,9 +19,9 @@ from pathlib import Path
 from core import paths
 
 REPO = Path(__file__).resolve().parents[6]
-CLIENT_SHA256 = "ec2a78a80d3ea71b8df584526a332b1872fc65aecd15f89aaee7b96ccb7101bd"  # build_client.sh 在 Mac 上编出来的
-CLIENT_FILE = REPO / "zongzhu-speaker" / "client" / "bin" / "client"
-INIT_FILE = REPO / "zongzhu-speaker" / "client" / "init.sh"
+CLIENT_SHA256 = "f3a7f82f06533a32d84a5e4c460b2ab0ac88b4b54db51aec6f591d6c57e328ca"  # build_client.sh 在 Mac 上编出来的
+CLIENT_FILE = REPO / "xiaoai-speaker" / "client" / "bin" / "client"
+INIT_FILE = REPO / "xiaoai-speaker" / "client" / "init.sh"
 _DEFAULT_KNOWN_HOSTS = Path("data") / "xiaoai_known_hosts.json"
 KNOWN_HOSTS = _DEFAULT_KNOWN_HOSTS  # 相对后端目录，和 gateway_settings.json 一样
 

@@ -1,8 +1,8 @@
 """音箱刷机模式的工具层（G25 ③ 第 1 步）：网关页面刷补丁固件时，后端在这台电脑上操作 USB。
 
-沿用 2026-10-30 实测刷成功的那套（zongzhu-speaker/README.md 第 4、5 步）：
+沿用 2026-10-30 实测刷成功的那套（xiaoai-speaker/README.md 第 4、5 步）：
 - 抓刷机模式：音箱上电后晶晨刷机设备 1b8e:c003 只出现约 1–3 秒，而且没有序列号。另起一个进程跑
-  zongzhu-speaker/firmware/aml_wait.py（pyusb + libusb，LIBUSB_DEBUG=4，和脚本一样），设备一出现就发只读的
+  xiaoai-speaker/firmware/aml_wait.py（pyusb + libusb，LIBUSB_DEBUG=4，和脚本一样），设备一出现就发只读的
   identify，音箱就一直停在刷机模式。
 - 读写分区、改启动参数：晶晨的 `update` 工具（Amlogic 的程序，不进仓库）。没有就从 khadas/utils 固定的提交下载，
   SHA-256 不对就不用。它链接 Homebrew 的 libusb-compat。
@@ -28,7 +28,7 @@ UPDATE_URL = ("https://raw.githubusercontent.com/khadas/utils/0dee958a4c3c53c054
               "aml-flash-tool/tools/macos/update")
 UPDATE_SHA256 = "19f37cc129d061512c24bffbbad3a51355d976c12d6091366fe7dfce3c949b30"  # v1.7.5，README 里的同一份
 UPDATE_FILE = Path("data") / "tools" / "update"  # 相对后端目录
-AML_WAIT = REPO / "zongzhu-speaker" / "firmware" / "aml_wait.py"
+AML_WAIT = REPO / "xiaoai-speaker" / "firmware" / "aml_wait.py"
 BREW = ("/opt/homebrew", "/usr/local")
 
 # OH2P 实测（/proc/mtd，backup_readonly.sh）
@@ -95,7 +95,7 @@ def update_ok(path=None) -> bool:
 def check() -> dict:
     """刷机要的东西齐不齐：{"ok": bool, "missing": [给人看的缺什么、怎么装], ...}"""
     missing = []
-    in_docker = Path("/.dockerenv").exists() or bool(os.environ.get("ZONGZHU_HOST_HOME"))
+    in_docker = Path("/.dockerenv").exists() or bool(os.environ.get("HOMEBOT_HOST_HOME") or os.environ.get("ZONGZHU_HOST_HOME"))
     if sys.platform != "darwin" or in_docker:
         missing.append("刷机只在直接运行在 Mac 上的后端里能用（Docker 里摸不到 USB）")
     brew = []

@@ -1,4 +1,4 @@
-"""音箱上 open-xiaoai Client 的连接协议（照 zongzhu-speaker/client/client-rust/src/services/connect/ 写）。
+"""音箱上 open-xiaoai Client 的连接协议（照 xiaoai-speaker/client/client-rust/src/services/connect/ 写）。
 
 - WebSocket，Client 连上来时带 `Authorization: Bearer <token>`。
 - 文本消息是 JSON，外面包一层类型：`{"Request": {id, command, payload}}`、
@@ -130,6 +130,10 @@ class SpeakerLink:
         """原样发一段要放的声音（不起 aplay、不垫静音）"""
         stream = {"id": str(uuid.uuid4()), "tag": "play", "bytes": list(pcm)}
         await self.ws.send(json.dumps(stream, separators=(",", ":")).encode())
+
+    def mark_play_stopped(self):
+        """音频通道被 UDP 推流等接管/停止后重置 24 kHz 放音状态，确保下次 TTS 重新调用 start_play。"""
+        self._playing = False
 
     async def stop_play(self):
         if self._playing:
