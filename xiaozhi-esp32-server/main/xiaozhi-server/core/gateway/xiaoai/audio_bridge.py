@@ -6,6 +6,7 @@
 """
 import asyncio
 from collections import deque
+import json
 import os
 import re
 import secrets
@@ -321,6 +322,7 @@ class AudioBridgeManager:
 
         self.wanted: bool = False
         self.paused: bool = False
+        self.native_busy: bool = False
         self.device_id: str = ""
         self.source_index: str = ""
         self.source_name: str = ""
@@ -355,6 +357,9 @@ class AudioBridgeManager:
         self._sock_dir: Optional[str] = None
         self._pump_task: Optional[asyncio.Task] = None
         self._resume_task: Optional[asyncio.Task] = None
+        self._native_task: Optional[asyncio.Task] = None
+        self._native_deadline: float = 0.0
+        self._native_quiet_hold: float = 1.5
         self._started_mono: float = 0.0
         self._lock = asyncio.Lock()
 
@@ -714,6 +719,11 @@ class AudioBridgeManager:
             if self._resume_task is not None:
                 self._resume_task.cancel()
                 self._resume_task = None
+            if self._native_task is not None:
+                self._native_task.cancel()
+                self._native_task = None
+            self.native_busy = False
+            self._native_deadline = 0.0
 
             patch = {}
             if source:
@@ -807,10 +817,15 @@ class AudioBridgeManager:
             if self._resume_task is not None:
                 self._resume_task.cancel()
                 self._resume_task = None
+            if self._native_task is not None:
+                self._native_task.cancel()
+                self._native_task = None
             was_running = self.wanted
             link = self._link
             self.wanted = False
             self.paused = False
+            self.native_busy = False
+            self._native_deadline = 0.0
             self.peer_addr = None
             self._delay_queue.clear()
             self._link = None
@@ -839,11 +854,91 @@ class AudioBridgeManager:
     async def on_speaker_idle(self, device_id: str, delay_seconds: float = 0.35):
         """音箱回到 idle 后，延迟一小段防尾音时间自动恢复无线音频推流。"""
         async with self._lock:
-            if not self.wanted or self.device_id != device_id or not self.paused:
+            if not self.wanted or self.device_id != device_id or not self.paused or self.native_busy:
                 return
             if self._resume_task is not None and not self._resume_task.done():
                 return
             self._resume_task = asyncio.create_task(self._resume_after(device_id, delay_seconds))
+
+    async def on_native_busy(
+        self,
+        device_id: str,
+        *,
+        keyword: str = "",
+        initial_hold: float = 8.0,
+        quiet_hold: float = 1.5,
+    ):
+        """原生小爱被唤醒（如“小爱同学”）时立即让路，并在小爱结束出声/静默后自动恢复。"""
+        async with self._lock:
+            if not self.wanted or self.device_id != device_id:
+                return
+            if self._resume_task is not None:
+                self._resume_task.cancel()
+                self._resume_task = None
+            self.native_busy = True
+            self._native_quiet_hold = max(0.05, float(quiet_hold))
+            self._native_deadline = max(self._native_deadline, time.monotonic() + max(0.1, float(initial_hold)))
+            if not self.paused:
+                self.paused = True
+                self.peer_addr = None
+                self._delay_queue.clear()
+                await self._send_stop_rpc(self._link)
+                logger.bind(tag=TAG).info(
+                    f"原生小爱唤醒让路，已暂停无线音频推流：{device_id} ({keyword or 'xiaoai'})"
+                )
+            if self._native_task is None or self._native_task.done():
+                self._native_task = asyncio.create_task(self._watch_native(device_id))
+
+    def on_native_activity(self, device_id: str, instruction_line: str = ""):
+        """收到原生小爱 instruction.log 事件时顺延让路超时。"""
+        if not self.wanted or not self.native_busy or self.device_id != device_id:
+            return
+        extend = max(self._native_quiet_hold, 3.0)
+        if instruction_line:
+            try:
+                msg = json.loads(instruction_line)
+                name = str(((msg.get("header") or {}).get("name")) or "")
+                if name in ("Speak", "Play"):
+                    extend = max(extend, 4.0)
+            except ValueError:
+                pass
+        self._native_deadline = max(self._native_deadline, time.monotonic() + extend)
+
+    def on_native_playback(self, device_id: str):
+        """原生小爱正在出声（ch3 硬件回环活跃）期间保持让路，声停后按 quiet_hold 自动恢复。"""
+        if not self.wanted or not self.native_busy or self.device_id != device_id:
+            return
+        self._native_deadline = max(self._native_deadline, time.monotonic() + self._native_quiet_hold)
+
+    async def _watch_native(self, device_id: str):
+        try:
+            step = max(0.02, min(0.25, self._native_quiet_hold / 2))
+            while True:
+                remaining = self._native_deadline - time.monotonic()
+                if remaining > 0:
+                    await asyncio.sleep(min(step, remaining))
+                    continue
+                async with self._lock:
+                    if not self.wanted or not self.native_busy or self.device_id != device_id:
+                        return
+                    if time.monotonic() < self._native_deadline:
+                        continue
+                    self.native_busy = False
+                    self._native_deadline = 0.0
+                    if _speaker_is_busy(self._speaker) or self._link is None:
+                        return
+                    port = await self.ensure_udp_server()
+                    self.session_token = secrets.randbits(32) or 1
+                    self.peer_addr = None
+                    self.paused = False
+                    await self._send_start_rpc(self._link, port)
+                    logger.bind(tag=TAG).info(f"原生小爱交互结束，已恢复无线音频推流：{device_id}")
+                    return
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            self.last_error = f"恢复推流失败：{e}"
+            logger.bind(tag=TAG).warning(self.last_error)
 
     async def _resume_after(self, device_id: str, delay_seconds: float):
         try:
@@ -870,9 +965,17 @@ class AudioBridgeManager:
     async def on_speaker_disconnected(self, device_id: str):
         async with self._lock:
             if self.wanted and self.device_id == device_id:
+                if self._resume_task is not None:
+                    self._resume_task.cancel()
+                    self._resume_task = None
+                if self._native_task is not None:
+                    self._native_task.cancel()
+                    self._native_task = None
                 await self._stop_capture()
                 self.wanted = False
                 self.paused = False
+                self.native_busy = False
+                self._native_deadline = 0.0
                 self.peer_addr = None
                 self._delay_queue.clear()
                 self._link = None
@@ -890,6 +993,7 @@ class AudioBridgeManager:
         return {
             "running": self.wanted,
             "paused": self.paused,
+            "native_busy": self.native_busy,
             "device_id": self.device_id,
             "source_index": self.source_index or saved.get("source", ""),
             "source_name": self.source_name,

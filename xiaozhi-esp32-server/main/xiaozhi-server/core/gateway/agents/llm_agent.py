@@ -1,15 +1,43 @@
 """Direct OpenAI-compatible LLM Agent backed by models_store."""
+import asyncio
+from contextlib import asynccontextmanager
 import json
 import time
+import weakref
 
 import httpx
 
 from core.gateway.agent import Agent
 from core.gateway.agent_session import AgentSession, Done, Error, ErrorKind, TextDelta
+from core.providers.llm.openai.openai import thinking_disabled_params
 
 DEFAULT_SYSTEM_PROMPT = "你是语音助手，请用简洁自然的中文口语直接回答，不要使用 Markdown 符号或长列表，适合语音朗读。"
 DEFAULT_HISTORY_TURNS = 6
 DEFAULT_TIMEOUT_SECONDS = 30.0
+_LOOP_CLIENTS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]" = weakref.WeakKeyDictionary()
+
+
+@asynccontextmanager
+async def _borrow_client(transport, timeout_seconds: float):
+    if transport is not None:
+        async with httpx.AsyncClient(
+            timeout=timeout_seconds,
+            follow_redirects=False,
+            trust_env=False,
+            transport=transport,
+        ) as client:
+            yield client
+        return
+    loop = asyncio.get_running_loop()
+    client = _LOOP_CLIENTS.get(loop)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(
+            follow_redirects=False,
+            trust_env=False,
+            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10, keepalive_expiry=120.0),
+        )
+        _LOOP_CLIENTS[loop] = client
+    yield client
 
 
 def _clamp_turns(value) -> int:
@@ -55,6 +83,8 @@ def resolve_llm_agent_config(agent_id: str, *, default_title: str = "") -> dict:
         "system_prompt": str(prompt or "").strip(),
         "history_turns": _clamp_turns(saved.get("history_turns")),
         "timeout_seconds": _clamp_timeout(saved.get("timeout_seconds")),
+        "disable_thinking": bool(saved.get("disable_thinking", True)),
+        "continuous_chat": bool(saved.get("continuous_chat", False)),
         "call_names": call_names,
     }
 
@@ -82,6 +112,8 @@ class LLMSession(AgentSession):
         self.default_title = default_title
         self._transport = transport
         self._history: list[dict] = []
+        self._abort_event: asyncio.Event | None = None
+        self._active_response = None
         self.last_telemetry = None
 
     @property
@@ -137,20 +169,26 @@ class LLMSession(AgentSession):
             "messages": self._build_messages(text, cfg["system_prompt"], cfg["history_turns"]),
             "stream": True,
         }
+        if cfg["disable_thinking"]:
+            payload.update(thinking_disabled_params(model["base_url"]))
 
         started = time.monotonic()
         first_token_ms = None
         chunks: list[str] = []
         body_bytes = b""
+        abort_event = asyncio.Event()
+        self._abort_event = abort_event
 
         try:
-            async with httpx.AsyncClient(
-                timeout=cfg["timeout_seconds"],
-                follow_redirects=False,
-                trust_env=False,
-                transport=self._transport,
-            ) as client:
-                async with client.stream("POST", url, json=payload, headers=req_headers) as resp:
+            async with _borrow_client(self._transport, cfg["timeout_seconds"]) as client:
+                async with client.stream(
+                    "POST",
+                    url,
+                    json=payload,
+                    headers=req_headers,
+                    timeout=cfg["timeout_seconds"],
+                ) as resp:
+                    self._active_response = resp
                     if resp.status_code in (401, 403):
                         yield Error(
                             ErrorKind.AUTH,
@@ -169,6 +207,8 @@ class LLMSession(AgentSession):
                     content_type = (resp.headers.get("content-type") or "").lower()
                     if "text/event-stream" in content_type:
                         async for raw_line in resp.aiter_lines():
+                            if abort_event.is_set() or getattr(self.conn, "client_abort", False):
+                                break
                             line = raw_line.strip()
                             if not line or not line.startswith("data:"):
                                 continue
@@ -195,6 +235,9 @@ class LLMSession(AgentSession):
                                     chunks.append(piece)
                                     yield TextDelta(piece)
 
+                        if abort_event.is_set() or getattr(self.conn, "client_abort", False):
+                            yield Done()
+                            return
                         reply = "".join(chunks)
                         if not reply.strip():
                             reply = "已处理完成。"
@@ -213,15 +256,24 @@ class LLMSession(AgentSession):
 
                     body_bytes = await resp.aread()
         except httpx.TimeoutException:
+            if abort_event.is_set() or getattr(self.conn, "client_abort", False):
+                yield Done()
+                return
             yield Error(ErrorKind.TIMEOUT, f"{self.agent_id} timeout", voice=f"{title}响应超时了，请稍后再试。")
             return
         except Exception as exc:  # noqa: BLE001
+            if abort_event.is_set() or getattr(self.conn, "client_abort", False):
+                yield Done()
+                return
             yield Error(
                 ErrorKind.SERVER,
                 str(exc),
                 voice=f"暂时连不上{title}模型，请检查网络或配置。",
             )
             return
+        finally:
+            self._active_response = None
+            self._abort_event = None
 
         try:
             data = json.loads(body_bytes.decode("utf-8"))
@@ -244,7 +296,14 @@ class LLMSession(AgentSession):
         yield Done()
 
     async def interrupt(self):
-        pass
+        if self._abort_event is not None:
+            self._abort_event.set()
+        resp = self._active_response
+        if resp is not None:
+            try:
+                await resp.aclose()
+            except Exception:  # noqa: BLE001
+                pass
 
     async def close(self):
         self._history.clear()
@@ -267,6 +326,9 @@ class LLMAgent(Agent):
 
     def enabled(self, config):
         return bool(self.resolve_config(config).get("enabled"))
+
+    def continuous(self, config):
+        return bool(self.resolve_config(config).get("continuous_chat", False))
 
     def label(self, config):
         return self.resolve_config(config).get("title") or self.title or self.name

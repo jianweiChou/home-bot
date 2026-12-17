@@ -50,6 +50,9 @@ class Agent:
     def enabled(self, config) -> bool:
         return True
 
+    def continuous(self, config) -> bool:
+        return False
+
     def label(self, config) -> str:
         """How the page and the log name this AI."""
         return self.title or self.name
@@ -197,6 +200,9 @@ async def hand_over(conn, agent, text) -> bool:
     can_stream_tts = not agent.ack and getattr(getattr(conn, "tts", None), "tts_text_queue", None) is not None
     session = _session(conn, agent)
     async for event in session.send(command):
+        if conn.client_abort:
+            await session.interrupt()
+            break
         if isinstance(event, Activity) and event.label in (HANDING_OVER, WAITING_FOR_REPLY):
             if event.label == WAITING_FOR_REPLY and _bot_ui(conn):
                 # Stop ordinary input now: speech that continues past the hand-over would otherwise
@@ -241,6 +247,9 @@ async def hand_over(conn, agent, text) -> bool:
         from core.gateway import status
 
         status.reply_text(conn, said)  # shown under the sentence on the gateway page (G23)
+    if error is None and not agent.answers_later and (said or stream_started) and agent.continuous(conn.config):
+        conn.gateway_listen_again = True
+        conn.close_after_chat = False
     if stream_started:
         tail = (error.voice_message if error else stream_buf).strip()
         if tail:

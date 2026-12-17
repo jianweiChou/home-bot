@@ -55,6 +55,7 @@ def resolve_webhook_config(config, agent_id: str, *, config_key: str = "", defau
         "webhook_secret": webhook_secret,
         "device_name": device_name,
         "timeout_seconds": timeout_seconds,
+        "continuous_chat": bool(saved["continuous_chat"] if "continuous_chat" in saved else base.get("continuous_chat", False)),
         "call_names": call_names,
     }
 
@@ -228,6 +229,9 @@ class WebhookAgent(Agent):
 
     def enabled(self, config):
         return bool(self.resolve_config(config).get("enabled"))
+
+    def continuous(self, config):
+        return bool(self.resolve_config(config).get("continuous_chat", False))
 
     def label(self, config):
         return self.resolve_config(config).get("title") or self.title or self.name

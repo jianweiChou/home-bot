@@ -11,10 +11,10 @@ import websockets
 
 from config.logger import setup_logging
 from core.gateway import status
-from core.gateway.xiaoai import control as speaker_control, debug, info as speaker_info, prompts, wake
+from core.gateway.xiaoai import audio_bridge, control as speaker_control, debug, info as speaker_info, prompts, wake
 from core.gateway.xiaoai.device import BOARD_TYPE, SpeakerDevice
-from core.gateway.xiaoai.protocol import (PLAY_CONFIG, RECORD_CHANNELS, ClientError, SpeakerLink, mic_mono,
-                                          playback_active, silence)
+from core.gateway.xiaoai.protocol import (PLAY_CONFIG, RECORD_CHANNELS, ClientError, EchoCanceller, SpeakerLink,
+                                          mic_mono, playback_active, silence)
 
 TAG = __name__
 logger = setup_logging()
@@ -23,12 +23,11 @@ DEFAULT_PORT = 4399
 INFO_SECONDS = 15  # 设备页上的音箱信息多久读一次（播放按钮跟着播放状态变，一条只读命令，很轻）
 LEVEL_REPORT_SECONDS = 15  # 连上后这么久里每秒报一次麦克风音量（第 1 步验收用）
 WAKE_REPLY = "在"
+DEFAULT_STOP_WORDS = ("停停停", "别说了", "停下来", "闭嘴")
 # 放"在"后再多这么久不认唤醒词（音箱放出来比发出去晚约 0.1 秒，加上房间回声；也免得一声喊认两次）。
 # 其他时候放声音照样认：只用麦克风声道以后，放回答时喊唤醒词认得出来，音箱自己放的回答一次也没认成唤醒词
 # （2026-11-02 实测），认出来就打断。
 REPLY_ECHO_SECONDS = 0.2
-# 音箱出声时和放完这么久以内（出声比发出晚约 0.4 秒，加回声）认出的呼名不算
-CALL_ECHO_SECONDS = 0.8
 
 
 from core import paths
@@ -111,6 +110,7 @@ class XiaoaiServer:
         self.links: set[SpeakerLink] = set()
         self.spotter = None
         self.call_words = {}  # 呼名（小写）-> AI 模块名：喊它也唤醒，并换成那个 AI
+        self.stop_words = set()  # 打断词（小写）：说话时喊它直接停掉，不回"在"、不继续听
         self.wake_words = []  # 实际在认的唤醒词（含呼名），设备页上显示
         self.skipped = []     # 模型认不了、跳过的词
         self.listeners: set = set()
@@ -126,8 +126,13 @@ class XiaoaiServer:
 
             self.call_words = {w.strip().lower(): name for w, name in gateway.call_words(self.config).items()}
             words += [w for w in self.call_words if w not in words]
+        raw_stop = xiaoai.get("stop_words")
+        stop_list = [str(w).strip().lower() for w in (DEFAULT_STOP_WORDS if raw_stop is None else raw_stop)
+                     if str(w).strip()]
+        self.stop_words = set(stop_list)
+        spotter_words = words + [w for w in stop_list if w not in words]
         try:
-            self.spotter = wake.Spotter(xiaoai.get("kws_model_dir") or wake.DEFAULT_MODEL_DIR, words,
+            self.spotter = wake.Spotter(xiaoai.get("kws_model_dir") or wake.DEFAULT_MODEL_DIR, spotter_words,
                                         score=float(xiaoai.get("kws_score", 2.0)),
                                         threshold=float(xiaoai.get("kws_threshold", wake.DEFAULT_THRESHOLD)))
             self.skipped = list(self.spotter.skipped)
@@ -193,12 +198,25 @@ class XiaoaiServer:
         meter = LevelMeter(lambda level: logger.bind(tag=TAG).info(f"音箱麦克风音量：{level}"))
         def on_event(event, data):
             logger.bind(tag=TAG).debug(f"音箱事件 {event}: {data}")
+            if not device:
+                return
+            bridge = audio_bridge.get_bridge()
             # Client 每 10 毫秒看一次 mphelper mute_stat，播放状态一变就发 playing（Playing / Paused / Idle）：
             # 设备页的播放按钮跟着它变，不等定时读（2026-11-02：定时读要等半分钟到一分钟才变）
-            if event == "playing" and device:
-                status.note_speaker_play(device.device_id, str(data).lower())
+            if event == "playing":
+                play_state = str(data).lower()
+                status.note_speaker_play(device.device_id, play_state)
+                if play_state == "playing":
+                    bridge.on_native_playback(device.device_id)
+            elif event == "kws" and isinstance(data, dict) and data.get("Keyword"):
+                asyncio.create_task(
+                    bridge.on_native_busy(device.device_id, keyword=str(data.get("Keyword") or ""))
+                )
+            elif event == "instruction" and isinstance(data, dict) and data.get("NewLine"):
+                bridge.on_native_activity(device.device_id, instruction_line=str(data.get("NewLine") or ""))
 
         link = SpeakerLink(ws, on_event=on_event)
+        aec = EchoCanceller()
         listener = None
         device = None
         poller = None
@@ -213,10 +231,15 @@ class XiaoaiServer:
                 recorder.mic(raw)
             pcm = mic_mono(raw)
             meter.feed(pcm)
+            active_play = playback_active(raw)
             if device:
-                device.on_mic(pcm, playback_active(raw))
+                device.on_mic(pcm, active_play)
+                if active_play:
+                    audio_bridge.get_bridge().on_native_playback(device.device_id)
             if listener:
-                listener.feed(pcm)
+                clean = aec.cancel_raw(raw, pcm)
+                if clean:
+                    listener.feed(clean)
 
         link.on_record = on_record
         self.links.add(link)
@@ -279,11 +302,17 @@ class XiaoaiServer:
             await asyncio.sleep(INFO_SECONDS)
 
     def _woken(self, link, listener, word, note=lambda text: None, device=None):
-        agent = self.call_words.get(word)
-        if agent and device and device.player.playing_recently(CALL_ECHO_SECONDS):
-            # 音箱自己会说 AI 的名字（"好的，正在交给 Bot。"），麦克风录得到：放声音时只认唤醒词，不认呼名
-            note(f"放声音时认出呼名，忽略：{word}")
+        if word in self.stop_words:
+            busy = bool(device and (device.state in ("speaking", "thinking", "listening") or device.player.busy()))
+            if not busy:
+                note(f"待机时认出打断词，忽略：{word}")
+                return
+            logger.bind(tag=TAG).info(f"音箱打断：{word}")
+            note(f"认出打断词：{word}")
+            status.note_wake(device.device_id, word, "打断")
+            asyncio.create_task(self._stop_only(listener, note, device))
             return
+        agent = self.call_words.get(word)
         logger.bind(tag=TAG).info(f"音箱唤醒：{word}")
         note(f"认出唤醒词：{word}")
         if device:
@@ -296,6 +325,21 @@ class XiaoaiServer:
             # 网关页面"最近的话"里记一条唤醒，和板子一样（板子的唤醒经网关记，音箱的唤醒在这里认）
             status.note_wake(device.device_id, word, reply)
         asyncio.create_task(self._reply(link, listener, note, device))
+
+    async def _stop_only(self, listener, note=lambda text: None, device=None):
+        """认出打断词（如"停停停"）：立刻停掉播报并回到待机，不回"在"、不继续听。"""
+        if listener is not None:
+            listener.mute(REPLY_ECHO_SECONDS)
+        if device is None:
+            return
+        await device.interrupt()
+        device.state = "idle"
+        device.tts_done = True
+        device.mic.clear()
+        note("打断，待机")
+        from core.gateway.xiaoai import audio_bridge
+
+        await audio_bridge.get_bridge().on_speaker_idle(device.device_id)
 
     async def _reply(self, link, listener, note=lambda text: None, device=None):
         """回一声"在"（合成不出来就用提示音代替）；接了对话的话，"在"放完开始听"""

@@ -438,6 +438,7 @@ def _agents_view(config) -> list:
             "title": agent.label(config),
             "builtin": agent_id in gateway.BUILTIN_AGENT_NAMES,
             "enabled": bool(agent.enabled(config)),
+            "continuous_chat": bool(agent.continuous(config)),
             "call_names": names_list,
         }
         if isinstance(agent, LLMAgent):
@@ -449,6 +450,7 @@ def _agents_view(config) -> list:
                 "system_prompt": cfg["system_prompt"],
                 "history_turns": cfg["history_turns"],
                 "timeout_seconds": cfg["timeout_seconds"],
+                "disable_thinking": cfg["disable_thinking"],
             })
         elif isinstance(agent, WebhookAgent):
             cfg = agent.resolve_config(config)
@@ -513,6 +515,7 @@ def _build_webhook_entry(config, agent_id: str, value: dict, title: str, enabled
         "webhook_secret": secret,
         "device_name": device_name,
         "timeout_seconds": _parse_timeout(value.get("timeout_seconds"), 15.0),
+        "continuous_chat": value.get("continuous_chat") in (True, "on", "1", 1),
     }
 
 
@@ -545,6 +548,8 @@ def _build_llm_entry(config, value: dict, title: str, enabled: bool) -> dict:
         if not 0 <= history_turns <= 20:
             raise ControlError("上下文轮数要在 0–20 之间")
 
+    raw_disable = value.get("disable_thinking")
+    disable_thinking = True if raw_disable is None else (raw_disable in (True, "on", "1", 1))
     return {
         "kind": "llm",
         "title": title,
@@ -553,6 +558,8 @@ def _build_llm_entry(config, value: dict, title: str, enabled: bool) -> dict:
         "system_prompt": system_prompt,
         "history_turns": history_turns,
         "timeout_seconds": _parse_timeout(value.get("timeout_seconds"), DEFAULT_TIMEOUT_SECONDS),
+        "disable_thinking": disable_thinking,
+        "continuous_chat": value.get("continuous_chat") in (True, "on", "1", 1),
     }
 
 

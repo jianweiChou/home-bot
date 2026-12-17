@@ -187,6 +187,7 @@ class SpeakerDevice:
         self.mic_open = False
         self.call_agent = None      # 喊了某个 AI 的呼名唤醒：连上后换成它
         self.tts_done = False
+        self._drop_tts = False
         self.client_id = str(uuid.uuid4())
         self.watch = asyncio.create_task(self._watch())
 
@@ -249,12 +250,14 @@ class SpeakerDevice:
 
         await audio_bridge.get_bridge().on_speaker_busy(self.device_id)
         speaking = self.state == "speaking"
+        thinking = self.state == "thinking"
         playing = self.player.busy()
-        if speaking and self.connected():
+        if (speaking or thinking or playing) and self.connected():
             self.socket.put(json.dumps({"type": "abort", "session_id": self.handler.session_id}))
+            self._drop_tts = True
             self.note("打断后端说话")
         self.player.clear()
-        if speaking or playing:
+        if speaking or thinking or playing:
             self.player.play_end = 0.0
             try:
                 await self.link.stop_play()
@@ -317,7 +320,7 @@ class SpeakerDevice:
 
     async def _from_server(self, message):
         if isinstance(message, (bytes, bytearray)):
-            if self.decoder is None:
+            if self.decoder is None or self._drop_tts:
                 return
             pcm = self.decoder.decode(bytes(message), self.handler.sample_rate * 120 // 1000)
             self.player.add(pcm)
@@ -338,13 +341,18 @@ class SpeakerDevice:
             from core.gateway.xiaoai import audio_bridge
 
             await audio_bridge.get_bridge().on_speaker_busy(self.device_id)
+            self._drop_tts = False
             self.state = "speaking"
             self.tts_done = False
             self.mic.clear()
         elif kind == "tts" and state == "sentence_start":
+            if self._drop_tts:
+                return
             self.note(f"后端说：{data.get('text')}")
             self.player.mark(str(data.get("text") or "")[:20])
         elif kind == "tts" and state == "stop":
+            if self._drop_tts:
+                return
             self.tts_done = True
 
     async def _watch(self):
@@ -357,9 +365,9 @@ class SpeakerDevice:
             if self.state == "speaking" and self.tts_done and not self.player.busy():
                 self.state = "idle"
                 if self.handler is not None and getattr(self.handler, "gateway_listen_again", False):
-                    # 只叫了名字（"我在。"）：接着听问题，不待机
+                    # 只叫了名字或开启连续对话：接着听下一句，不回待机
                     self.handler.gateway_listen_again = False
-                    self.note("只叫了名字，接着听")
+                    self.note("继续聆听下一句")
                     asyncio.create_task(self.start_listening(expect_playback=False))
                 else:
                     self.note("说完，待机")

@@ -39,6 +39,7 @@ function openAgentModal(agent = null) {
     submitText: isEdit ? "保存修改" : "新增并启用",
     bodyHtml: `<div class="form">
       <label class="check"><input name="enabled" type="checkbox" ${!isEdit || agent.enabled ? "checked" : ""}> 启用此智能体</label>
+      <label class="check"><input name="continuous_chat" type="checkbox" ${agent?.continuous_chat ? "checked" : ""}> 开启连续对话（回答完自动继续聆听，10 秒无说话或喊「停停停/别说了」结束）</label>
       <label style="grid-column:1 / -1">智能体类型
         <select name="kind" ${lockWebhook ? "disabled" : ""}>
           <option value="llm" ${initKind === "llm" ? "selected" : ""}>大模型直连（从「模型」页选择）</option>
@@ -53,6 +54,10 @@ function openAgentModal(agent = null) {
         </label>
         <label style="grid-column:1 / -1">呼名（可选，顿号/逗号隔开，如 豆包、DeepSeek）
           <input name="llm_call_names" value="${esc(joinWords(agent?.call_names))}" placeholder="留空则通过顶部「默认路由」调用">
+        </label>
+        <label class="check">
+          <input name="disable_thinking" type="checkbox" ${agent?.disable_thinking !== false ? "checked" : ""}>
+          关闭慢思考模式（建议语音开启，可把首字延迟从 6–8 秒降到约 1 秒）
         </label>
         <details style="grid-column:1 / -1;margin-top:4px" ${isEdit ? "open" : ""}>
           <summary style="cursor:pointer;color:var(--muted);font-size:12.5px">更多选项（人设、名称、上下文轮数、超时）</summary>
@@ -105,6 +110,7 @@ function openAgentModal(agent = null) {
       const fd = new FormData(form);
       const kind = lockWebhook ? "webhook" : String(form.querySelector("select[name=kind]")?.value || "webhook");
       const enabled = form.querySelector("input[name=enabled]").checked;
+      const continuous_chat = Boolean(form.querySelector("input[name=continuous_chat]")?.checked);
       if (kind === "llm") {
         const model_id = String(fd.get("model_id") || "").trim();
         if (!model_id) {
@@ -117,8 +123,10 @@ function openAgentModal(agent = null) {
           model_id,
           title: String(fd.get("llm_title") || "").trim(),
           enabled,
+          continuous_chat,
           history_turns: Number(fd.get("history_turns") ?? 6),
           timeout_seconds: Number(fd.get("llm_timeout_seconds") || 30),
+          disable_thinking: Boolean(form.querySelector('input[name=disable_thinking]')?.checked),
           system_prompt: String(fd.get("system_prompt") || "").trim(),
           call_names: String(fd.get("llm_call_names") || "").trim(),
         });
@@ -135,6 +143,7 @@ function openAgentModal(agent = null) {
         kind: "webhook",
         title: String(fd.get("title") || "").trim() || id,
         enabled,
+        continuous_chat,
         webhook_url,
         webhook_secret: String(fd.get("webhook_secret") || "").trim(),
         device_name: String(fd.get("device_name") || "").trim(),
@@ -234,7 +243,7 @@ export function renderAgents() {
           ? `<span class="pill">内置</span>`
           : `<span class="pill acc">Webhook / SSE</span>`;
       const endpoint = a.kind === "llm"
-        ? `模型: ${a.model_title || a.model_id || "未选模型"} · ${a.history_turns ?? 6} 轮上下文 · ${a.timeout_seconds ?? 30}s`
+        ? `模型: ${a.model_title || a.model_id || "未选模型"} · ${a.disable_thinking === false ? "思考模式" : "快速直答"} · ${a.history_turns ?? 6} 轮 · ${a.timeout_seconds ?? 30}s`
         : a.kind === "builtin"
           ? "内置"
           : `${a.webhook_url || "未填地址"} · ${a.timeout_seconds ?? 15}s`;
@@ -244,7 +253,7 @@ export function renderAgents() {
           <div class="fix"><code>${id}</code></div>
         </td>
         <td class="nowrap">${kindBadge}</td>
-        <td class="nowrap"><span class="pill ${a.enabled ? "ok" : ""}">${a.enabled ? "已开启" : "已关闭"}</span></td>
+        <td class="nowrap"><span class="pill ${a.enabled ? "ok" : ""}">${a.enabled ? "已开启" : "已关闭"}</span>${a.continuous_chat ? ` <span class="pill acc">连续对话</span>` : ""}</td>
         <td>${esc(joinWords(a.call_names) || "—")}</td>
         <td><code>${esc(endpoint)}</code>${testBadge}</td>
         <td class="nowrap">

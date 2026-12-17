@@ -19,6 +19,15 @@ THINKING_DISABLED_DOMAINS = {
 }
 
 
+def thinking_disabled_params(base_url: str) -> dict:
+    """Return top-level request params that disable slow thinking mode for known LLM hosts."""
+    domain = urlparse(str(base_url or "")).netloc.lower()
+    for disabled_domain, params in THINKING_DISABLED_DOMAINS.items():
+        if disabled_domain in domain:
+            return dict(params)
+    return {}
+
+
 class LLMProvider(LLMProviderBase):
     def __init__(self, config):
         self.model_name = config.get("model_name")
@@ -81,13 +90,11 @@ class LLMProvider(LLMProviderBase):
 
     def _apply_thinking_disabled(self, request_params: dict):
         """根据域名自动禁用思考模式"""
-        parsed_url = urlparse(self.base_url)
-        domain = parsed_url.netloc
-        for disabled_domain, params in THINKING_DISABLED_DOMAINS.items():
-            if disabled_domain in domain:
-                request_params.setdefault("extra_body", {}).update(params)
-                logger.bind(tag=TAG).info(f"为域名 {domain} 禁用思考模式，参数: {params}")
-                break
+        params = thinking_disabled_params(self.base_url)
+        if params:
+            request_params.setdefault("extra_body", {}).update(params)
+            domain = urlparse(self.base_url).netloc
+            logger.bind(tag=TAG).info(f"为域名 {domain} 禁用思考模式，参数: {params}")
 
     def response(self, session_id, dialogue, **kwargs):
         dialogue = self.normalize_dialogue(dialogue)

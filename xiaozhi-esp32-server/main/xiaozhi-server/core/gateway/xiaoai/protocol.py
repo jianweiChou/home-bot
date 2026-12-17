@@ -44,6 +44,75 @@ def playback_active(pcm, threshold=1000):
     return bool(len(playback)) and max(playback) - min(playback) > threshold
 
 
+class EchoCanceller:
+    """利用硬件回环声道（ch3）消除音箱播报声在麦克风里的回声，提升播放期间唤醒/打断词识别率。"""
+
+    def __init__(self, block: int = 512):
+        import numpy as np
+
+        self.np = np
+        self.block = block
+        self.fft_n = block * 2
+        self.w = np.zeros(self.fft_n // 2 + 1, dtype=np.complex64)
+        self.power = np.full(self.fft_n // 2 + 1, 1e6, dtype=np.float32)
+        self.prev_ref = np.zeros(block, dtype=np.float32)
+        self.mic_buf = np.zeros(0, dtype=np.float32)
+        self.ref_buf = np.zeros(0, dtype=np.float32)
+
+    def cancel_raw(self, raw: bytes, mic_pcm: bytes) -> bytes:
+        """从 4 声道 raw 提取 ch3 回环参考信号，从单声道 mic_pcm 中自适应抵消音箱回声。"""
+        np = self.np
+        frame = 2 * RECORD_CHANNELS
+        usable = len(raw) // frame * frame
+        mic_usable = len(mic_pcm) // 2 * 2
+        count = min(usable // frame, mic_usable // 2)
+        if count <= 0:
+            return b""
+        ref = np.frombuffer(raw[:count * frame], dtype="<i2").reshape(-1, RECORD_CHANNELS)[:, RECORD_CHANNELS - 1]
+        mic = np.frombuffer(mic_pcm[:count * 2], dtype="<i2")
+
+        # 音箱未出声且无残余缓存时直接零延迟透传
+        if len(self.mic_buf) == 0 and int(np.max(np.abs(ref))) < 64:
+            return mic_pcm[:count * 2]
+
+        self.mic_buf = np.concatenate([self.mic_buf, mic.astype(np.float32)])
+        self.ref_buf = np.concatenate([self.ref_buf, ref.astype(np.float32)])
+
+        outs = []
+        n = self.block
+        while len(self.mic_buf) >= n:
+            d = self.mic_buf[:n]
+            x_cur = self.ref_buf[:n]
+            self.mic_buf = self.mic_buf[n:]
+            self.ref_buf = self.ref_buf[n:]
+            if float(np.max(np.abs(x_cur))) < 32.0 and float(np.max(np.abs(self.prev_ref))) < 32.0:
+                outs.append(d)
+                self.prev_ref = x_cur
+                continue
+            x_win = np.concatenate([self.prev_ref, x_cur])
+            X = np.fft.rfft(x_win)
+            y = np.fft.irfft(self.w * X, n=self.fft_n)[n:]
+            e = d - y
+            d_pow = float(np.dot(d, d))
+            e_pow = float(np.dot(e, e))
+            if e_pow > d_pow * 1.15 and d_pow > 1e4:
+                self.w *= 0.5
+                outs.append(d)
+            else:
+                outs.append(e)
+                self.power = 0.85 * self.power + 0.15 * (np.abs(X) ** 2 + 1e4)
+                y_pow = float(np.dot(y, y))
+                mu = 0.25 if (e_pow > y_pow * 2.0 and y_pow > 1e5) else 0.5
+                E = np.fft.rfft(np.concatenate([np.zeros(n, dtype=np.float32), e]))
+                grad_t = np.fft.irfft(np.conj(X) * E / self.power, n=self.fft_n)[:n]
+                self.w += mu * np.fft.rfft(np.concatenate([grad_t, np.zeros(n, dtype=np.float32)]))
+            self.prev_ref = x_cur
+
+        if not outs:
+            return b""
+        return np.clip(np.concatenate(outs), -32767, 32767).astype("<i2").tobytes()
+
+
 def silence(ms, rate=PLAY_CONFIG["sample_rate"]):
     return b"\0\0" * (rate * ms // 1000)
 

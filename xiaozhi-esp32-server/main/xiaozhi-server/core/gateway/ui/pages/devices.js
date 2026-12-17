@@ -356,7 +356,7 @@ function audioBridgeSection(b, off) {
   ];
   const badge = activeHere
     ? (ab.paused
-        ? `<span class="pill warn">语音让路暂停中</span>`
+        ? `<span class="pill warn">${ab.native_busy ? "小爱语音让路暂停中" : "语音让路暂停中"}</span>`
         : ab.peer_connected
       ? (ab.nonzero_frames > 0
           ? `<span class="pill ok">推流中 · ${ab.frames_sent || 0} 帧（有声）</span>`

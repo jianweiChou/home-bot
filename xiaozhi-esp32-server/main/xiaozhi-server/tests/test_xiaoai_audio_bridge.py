@@ -478,6 +478,103 @@ class AudioBridgeTest(unittest.IsolatedAsyncioTestCase):
         finally:
             await mgr.update_settings({"latency_mode": "low", "extra_delay_ms": 0, "auto_switch_output": True})
 
+    async def test_echo_canceller_and_interrupt_drops_residual_tts(self):
+        import json
+        import numpy as np
+        from core.gateway.xiaoai.device import SpeakerDevice, VirtualSocket
+        from core.gateway.xiaoai.protocol import EchoCanceller, mic_mono
+
+        # 1. EchoCanceller 静默透传 & 回声抑制
+        aec = EchoCanceller()
+        rng = np.random.default_rng(7)
+        ref = np.convolve(rng.normal(0, 7000, 16000), np.ones(6) / 6, mode="same").astype("<i2")
+        echo = np.zeros(16000, dtype=np.float32)
+        echo[16:] += 0.6 * ref[:-16]
+        mic = np.clip(echo, -32767, 32767).astype("<i2")
+        raw4 = np.stack([mic, mic, mic, ref], axis=1).astype("<i2").tobytes()
+        pcm = mic_mono(raw4)
+        cleaned = aec.cancel_raw(raw4, pcm)
+        cleaned_i16 = np.frombuffer(cleaned, dtype="<i2").astype(np.float32)
+        raw_rms = float(np.sqrt(np.mean(mic[8000:].astype(np.float32) ** 2)))
+        clean_rms = float(np.sqrt(np.mean(cleaned_i16[8000:] ** 2)))
+        self.assertLess(clean_rms, raw_rms * 0.2)
+
+        # 2. SpeakerDevice.interrupt() 在 thinking 状态也发 abort，且丢弃残留 TTS 直到下次 tts start
+        link = SimpleNamespace(call=mock.AsyncMock(), play=mock.AsyncMock(), stop_play=mock.AsyncMock())
+        dev = SpeakerDevice(link, SimpleNamespace(), "xiaoai-1", "192.168.31.41", "宗主")
+        try:
+            dev.socket = VirtualSocket({}, "192.168.31.41", mock.AsyncMock(), lambda: None)
+            dev.handler = SimpleNamespace(session_id="sid-1", sample_rate=24000, close=mock.AsyncMock())
+            dev.decoder = SimpleNamespace(decode=lambda b, n: b"\x11\x22" * 120)
+            dev.state = "thinking"
+
+            await dev.interrupt()
+            msg = dev.socket._inbox.get_nowait()
+            self.assertEqual(json.loads(msg)["type"], "abort")
+
+            # 中断后的残留音频帧应被丢弃
+            await dev._from_server(b"\x01\x02")
+            self.assertEqual(len(dev.player.buffer), 0)
+
+            # 下一次 tts start 恢复接收
+            await dev._from_server(json.dumps({"type": "tts", "state": "start"}))
+            await dev._from_server(b"\x01\x02")
+            self.assertGreater(len(dev.player.buffer), 0)
+        finally:
+            await dev.close()
+
+    async def test_native_xiaoai_wake_preempt_and_auto_resume(self):
+        mgr = audio_bridge.AudioBridgeManager(udp_port=0)
+        mgr.transport = _FakeTransport()
+        mgr.bound_port = 4400
+        calls = []
+
+        async def fake_call(cmd, payload=None, timeout=5):
+            calls.append(cmd)
+            if cmd == "start_udp_audio":
+                mgr.on_register(payload["session_token"], ("192.168.31.41", 55001))
+            return None
+
+        link = SimpleNamespace(call=fake_call)
+        speaker = SimpleNamespace(state="idle")
+        fake_proc = _FakeProc([b"\x11\x22" * (audio_bridge.FRAME_BYTES // 2)])
+
+        with mock.patch("asyncio.create_subprocess_exec", mock.AsyncMock(return_value=fake_proc)):
+            await mgr.start(
+                "xiaoai-192.168.31.41",
+                link,
+                speaker,
+                ffmpeg_bin="/usr/bin/true",
+                devices=[{"index": "0", "name": "BlackHole 2ch", "virtual": True}],
+            )
+            self.assertFalse(mgr.paused)
+
+            # 原生「小爱同学」唤醒：立即暂停并发送 stop_udp_audio
+            await mgr.on_native_busy("xiaoai-192.168.31.41", keyword="小爱同学", initial_hold=0.12, quiet_hold=0.06)
+            self.assertTrue(mgr.paused)
+            self.assertTrue(mgr.native_busy)
+            self.assertEqual(calls[-1], "stop_udp_audio")
+
+            # SpeakerDevice 巡检在 native_busy 期间不应提前恢复推流
+            await mgr.on_speaker_idle("xiaoai-192.168.31.41", delay_seconds=0.01)
+            await asyncio.sleep(0.03)
+            self.assertTrue(mgr.paused)
+
+            # 小爱正在出声期间（ch3 活跃）顺延等待
+            mgr.on_native_playback("xiaoai-192.168.31.41")
+            await asyncio.sleep(0.04)
+            self.assertTrue(mgr.paused)
+
+            # 小爱说完静默超过 hold 时间后自动恢复推流
+            for _ in range(25):
+                if not mgr.paused:
+                    break
+                await asyncio.sleep(0.02)
+            self.assertFalse(mgr.paused)
+            self.assertFalse(mgr.native_busy)
+            self.assertEqual(calls[-1], "start_udp_audio")
+            await mgr.stop("xiaoai-192.168.31.41")
+
 
 if __name__ == "__main__":
     unittest.main()

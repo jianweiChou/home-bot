@@ -315,8 +315,7 @@ class SpeakerControlTest(unittest.IsolatedAsyncioTestCase):
 
 
 class CallWordTest(unittest.IsolatedAsyncioTestCase):
-    async def test_ai_name_heard_while_the_speaker_talks_is_ignored(self):
-        # 音箱自己会说"好的，正在交给 Bot。"：放声音时听到 bot 不算，听到唤醒词照样打断
+    async def test_ai_name_wakes_and_interrupts_while_speaker_talks(self):
         srv = server.XiaoaiServer({})
         srv.call_words = {"bot": "xmark"}
         device = mock.Mock(state="speaking")
@@ -325,13 +324,49 @@ class CallWordTest(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(srv, "_reply") as reply, mock.patch.object(server.logger, "bind"), \
                 mock.patch.object(server.status, "note_wake"):
             srv._woken(None, None, "bot", notes.append, device)
-            reply.assert_not_called()
-            self.assertEqual(notes, ["放声音时认出呼名，忽略：bot"])
-            srv._woken(None, None, "宗主", notes.append, device)
             reply.assert_called_once()
-            device.player.playing_recently.return_value = False
-            srv._woken(None, None, "bot", notes.append, device)
             self.assertEqual(device.call_agent, "xmark")
+            self.assertIn("认出唤醒词：bot", notes)
+
+
+class StopWordTest(unittest.IsolatedAsyncioTestCase):
+    async def test_stop_word_interrupts_when_speaking_and_ignores_when_idle(self):
+        srv = server.XiaoaiServer({})
+        srv.stop_words = {"停停停"}
+        idle_device = mock.Mock(state="idle")
+        idle_device.player.busy.return_value = False
+        notes = []
+        with mock.patch.object(srv, "_stop_only") as stop_only, mock.patch.object(srv, "_reply") as reply, \
+                mock.patch.object(server.logger, "bind"), mock.patch.object(server.status, "note_wake"):
+            srv._woken(None, None, "停停停", notes.append, idle_device)
+            stop_only.assert_not_called()
+            reply.assert_not_called()
+            self.assertEqual(notes, ["待机时认出打断词，忽略：停停停"])
+
+            speaking_device = mock.Mock(state="speaking", device_id="xiaoai-1")
+            speaking_device.player.busy.return_value = True
+            srv._woken(None, None, "停停停", notes.append, speaking_device)
+            stop_only.assert_called_once()
+            reply.assert_not_called()
+
+    async def test_stop_only_interrupts_device_without_listening(self):
+        srv = server.XiaoaiServer({})
+        listener = mock.Mock()
+        device = mock.Mock(state="speaking", device_id="xiaoai-1", tts_done=False)
+        device.interrupt = mock.AsyncMock()
+        device.start_listening = mock.AsyncMock()
+        bridge = mock.Mock()
+        bridge.on_speaker_idle = mock.AsyncMock()
+        notes = []
+        with mock.patch("core.gateway.xiaoai.audio_bridge.get_bridge", return_value=bridge):
+            await srv._stop_only(listener, notes.append, device)
+        listener.mute.assert_called_once_with(server.REPLY_ECHO_SECONDS)
+        device.interrupt.assert_awaited_once()
+        device.start_listening.assert_not_called()
+        self.assertEqual(device.state, "idle")
+        self.assertTrue(device.tts_done)
+        bridge.on_speaker_idle.assert_awaited_once_with("xiaoai-1")
+        self.assertEqual(notes, ["打断，待机"])
 
 
 class PlayTest(unittest.IsolatedAsyncioTestCase):

@@ -219,6 +219,137 @@ class LLMAgentTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(control.ControlError):
             await control.settings_action(self.config, "set_agent", {"id": "xmark", "kind": "llm", "enabled": True, "model_id": "ds-chat"})
 
+    async def test_llm_session_interrupt_stops_stream(self):
+        import asyncio
+        import httpx
+
+        await control.settings_action(
+            self.config,
+            "set_agent",
+            {"id": "ds-chat", "kind": "llm", "enabled": True, "model_id": "ds-chat"},
+        )
+
+        class SlowStream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b'data: {"choices":[{"delta":{"content":"hello"}}]}\n\n'
+                await asyncio.sleep(5)
+                yield b'data: {"choices":[{"delta":{"content":"world"}}]}\n\n'
+
+        def handler(request):
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                stream=SlowStream(),
+            )
+
+        transport = httpx.MockTransport(handler)
+        session = gateway.AGENTS["ds-chat"].session(self._conn())
+        session._transport = transport
+
+        events = []
+        async for ev in session.send("hi"):
+            events.append(ev)
+            if isinstance(ev, TextDelta):
+                await session.interrupt()
+        self.assertEqual([getattr(e, "text", None) for e in events if isinstance(e, TextDelta)], ["hello"])
+        self.assertIsInstance(events[-1], Done)
+
+    async def test_disables_thinking_for_supported_domains(self):
+        models_store.save_model(
+            self.config,
+            {
+                "id": "ark-doubao",
+                "title": "Doubao",
+                "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+                "model_name": "doubao-seed-2-1-lite-260915",
+                "api_key": "sk-ark",
+            },
+        )
+        await control.settings_action(
+            self.config,
+            "set_agent",
+            {"id": "ark-doubao", "kind": "llm", "enabled": True, "model_id": "ark-doubao"},
+        )
+        seen = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "text/event-stream"},
+                content='data: {"choices":[{"delta":{"content":"你好"}}]}\n\ndata: [DONE]\n\n'.encode("utf-8"),
+            )
+
+        session = LLMSession(self._conn(), "ark-doubao", transport=httpx.MockTransport(handler))
+        events = [ev async for ev in session.send("你是谁")]
+        self.assertIsInstance(events[-1], Done)
+        self.assertEqual(seen[0].get("thinking"), {"type": "disabled"})
+
+        # 页面关闭「关闭慢思考模式」开关后，应允许模型开启思考
+        await control.settings_action(
+            self.config,
+            "set_agent",
+            {"id": "ark-doubao", "kind": "llm", "enabled": True, "model_id": "ark-doubao", "disable_thinking": False},
+        )
+        rows = {a["id"]: a for a in control.settings_view(self.config)["agents"]}
+        self.assertFalse(rows["ark-doubao"]["disable_thinking"])
+        events = [ev async for ev in session.send("再想想")]
+        self.assertIsInstance(events[-1], Done)
+        self.assertNotIn("thinking", seen[1])
+
+    async def test_continuous_chat_flag_sets_listen_again_on_success(self):
+        from core.gateway import agent as agent_mod
+
+        await control.settings_action(
+            self.config,
+            "set_agent",
+            {"id": "ds-chat", "kind": "llm", "enabled": True, "model_id": "ds-chat", "continuous_chat": True},
+        )
+        await control.settings_action(
+            self.config,
+            "set_agent",
+            {"id": "wh-chat", "kind": "webhook", "enabled": True, "webhook_url": "http://127.0.0.1:9000/hook", "continuous_chat": True},
+        )
+        rows = {a["id"]: a for a in control.settings_view(self.config)["agents"]}
+        self.assertTrue(rows["ds-chat"]["continuous_chat"])
+        self.assertTrue(rows["wh-chat"]["continuous_chat"])
+
+        class _FakeSession:
+            def __init__(self, events):
+                self._events = events
+
+            async def send(self, text):
+                for ev in self._events:
+                    yield ev
+
+        conn = SimpleNamespace(
+            config=self.config,
+            headers={"device-id": "speaker-1"},
+            device_id="speaker-1",
+            logger=mock.MagicMock(),
+            client_abort=False,
+            gateway_listen_again=False,
+            close_after_chat=True,
+            tts=None,
+            dialogue=None,
+        )
+        ag = gateway.AGENTS["ds-chat"]
+        with mock.patch("core.handle.intentHandler.speak_txt"), \
+                mock.patch("core.handle.sendAudioHandle.send_stt_message", mock.AsyncMock()), \
+                mock.patch.object(agent_mod, "_session", return_value=_FakeSession([TextDelta("好的。"), Done()])):
+            ok = await agent_mod.hand_over(conn, ag, "讲个笑话")
+        self.assertTrue(ok)
+        self.assertTrue(conn.gateway_listen_again)
+        self.assertFalse(conn.close_after_chat)
+
+        # 出错时不自动继续聆听
+        conn.gateway_listen_again = False
+        with mock.patch("core.handle.intentHandler.speak_txt"), \
+                mock.patch("core.handle.sendAudioHandle.send_stt_message", mock.AsyncMock()), \
+                mock.patch.object(agent_mod, "_session", return_value=_FakeSession([Error(ErrorKind.SERVER, "boom", "出错了")])):
+            await agent_mod.hand_over(conn, ag, "讲个笑话")
+        self.assertFalse(conn.gateway_listen_again)
+
 
 if __name__ == "__main__":
     unittest.main()
