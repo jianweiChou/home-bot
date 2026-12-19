@@ -71,8 +71,8 @@ class EchoCanceller:
         ref = np.frombuffer(raw[:count * frame], dtype="<i2").reshape(-1, RECORD_CHANNELS)[:, RECORD_CHANNELS - 1]
         mic = np.frombuffer(mic_pcm[:count * 2], dtype="<i2")
 
-        # 音箱未出声且无残余缓存时直接零延迟透传
-        if len(self.mic_buf) == 0 and int(np.max(np.abs(ref))) < 64:
+        # 音箱未出声（含 ch3 恒定直流偏置如 -256）且无残余缓存时直接零延迟透传
+        if len(self.mic_buf) == 0 and (int(np.max(ref)) - int(np.min(ref))) < 64:
             return mic_pcm[:count * 2]
 
         self.mic_buf = np.concatenate([self.mic_buf, mic.astype(np.float32)])
@@ -85,11 +85,16 @@ class EchoCanceller:
             x_cur = self.ref_buf[:n]
             self.mic_buf = self.mic_buf[n:]
             self.ref_buf = self.ref_buf[n:]
-            if float(np.max(np.abs(x_cur))) < 32.0 and float(np.max(np.abs(self.prev_ref))) < 32.0:
+            if float(np.ptp(x_cur)) < 32.0 and float(np.ptp(self.prev_ref)) < 32.0:
                 outs.append(d)
                 self.prev_ref = x_cur
+                if 0 < len(self.mic_buf) < n and float(np.ptp(self.ref_buf)) < 32.0:
+                    outs.append(self.mic_buf)
+                    self.mic_buf = np.zeros(0, dtype=np.float32)
+                    self.ref_buf = np.zeros(0, dtype=np.float32)
                 continue
             x_win = np.concatenate([self.prev_ref, x_cur])
+            x_win = x_win - float(np.mean(x_win))
             X = np.fft.rfft(x_win)
             y = np.fft.irfft(self.w * X, n=self.fft_n)[n:]
             e = d - y

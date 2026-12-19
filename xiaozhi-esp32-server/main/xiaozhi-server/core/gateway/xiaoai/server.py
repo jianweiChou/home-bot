@@ -232,14 +232,13 @@ class XiaoaiServer:
             pcm = mic_mono(raw)
             meter.feed(pcm)
             active_play = playback_active(raw)
+            clean = aec.cancel_raw(raw, pcm)
             if device:
-                device.on_mic(pcm, active_play)
+                device.on_mic(clean, active_play)
                 if active_play:
                     audio_bridge.get_bridge().on_native_playback(device.device_id)
-            if listener:
-                clean = aec.cancel_raw(raw, pcm)
-                if clean:
-                    listener.feed(clean)
+            if listener and clean:
+                listener.feed(clean)
 
         link.on_record = on_record
         self.links.add(link)
@@ -253,7 +252,7 @@ class XiaoaiServer:
                 device_id = str(xiaoai.get("device_id") or f"xiaoai-{address}")
                 status.note_ota(device_id, BOARD_TYPE, f"Client {version}", address)
                 words = wake_words(self.config)
-                device = SpeakerDevice(link, self.ws_server, device_id, address, words[0], note)
+                device = SpeakerDevice(link, self.ws_server, device_id, address, words[0], note, echo_tail=0.15)
                 status.speaker_linked(device_id, True, "、".join(self.wake_words or words))
                 speaker_control.speakers[device_id] = (link, device)  # 网关页面上的控制（control.py）
                 poller = asyncio.create_task(self._poll_info(link, device_id))
@@ -313,6 +312,10 @@ class XiaoaiServer:
             asyncio.create_task(self._stop_only(listener, note, device))
             return
         agent = self.call_words.get(word)
+        if device and device.player.recently_said(word) is True:
+            note(f"音箱自己念出「{word}」，忽略自唤醒")
+            logger.bind(tag=TAG).info(f"音箱自己念出「{word}」，忽略自唤醒")
+            return
         logger.bind(tag=TAG).info(f"音箱唤醒：{word}")
         note(f"认出唤醒词：{word}")
         if device:
@@ -356,7 +359,7 @@ class XiaoaiServer:
             await device.interrupt()
             device.player.add(pcm)
             note(f"发出「{WAKE_REPLY}」：{length:.3f} 秒，忽略唤醒 {seconds:.3f} 秒")
-            await device.start_listening()
+            await device.start_listening(playback_seconds=length)
             return
         try:
             await link.play(pcm)

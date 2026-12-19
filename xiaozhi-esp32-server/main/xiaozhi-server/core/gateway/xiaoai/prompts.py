@@ -16,8 +16,8 @@ def _to_pcm(audio, file_type, rate):
     return trim(segment.set_channels(1).set_frame_rate(rate).set_sample_width(2).raw_data, rate)
 
 
-def trim(pcm, rate, threshold=500, margin_ms=30):
-    """去掉前后的静音（低于 threshold 的部分），两头各留 margin_ms。
+def trim(pcm, rate, threshold=300, margin_ms=30):
+    """去掉前后的静音（低于 threshold 的部分），两头各留 margin_ms 并平滑淡入淡出避免爆音。
 
     2026-11-02 实测：EdgeTTS 合成的"在"整段 1.872 秒，音箱上真正出声的只有约 0.3 秒，
     前面约 0.33 秒、后面约 1.25 秒是静音。不剪的话"在"晚出来，唤醒后不认唤醒词的时间也按 1.9 秒算，
@@ -28,8 +28,17 @@ def trim(pcm, rate, threshold=500, margin_ms=30):
     if not len(loud):
         return pcm
     margin = rate * margin_ms // 1000
-    start, end = max(0, loud[0] - margin), min(len(samples), loud[-1] + 1 + margin)
-    return samples[start:end].tobytes()
+    first, last = int(loud[0]), int(loud[-1]) + 1
+    start, end = max(0, first - margin), min(len(samples), last + margin)
+    out = samples[start:end].copy()
+    fade = rate * 10 // 1000
+    lead = min(fade, first - start)
+    if lead > 1:
+        out[:lead] = (out[:lead].astype(np.float32) * np.linspace(0.0, 1.0, lead, endpoint=False)).astype("<i2")
+    trail = min(fade, end - last)
+    if trail > 1:
+        out[-trail:] = (out[-trail:].astype(np.float32) * np.linspace(1.0, 0.0, trail, endpoint=False)).astype("<i2")
+    return out.tobytes()
 
 
 async def speech(config, text):

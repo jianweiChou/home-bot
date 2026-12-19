@@ -105,6 +105,7 @@ class Player:
         self.received = 0    # 一共收到多少字节
         self.sent = 0        # 一共发出去多少字节（清掉的也算，和 received 对齐）
         self.marks = []      # (收到第几个字节时开始的, 句子)
+        self._spoken = []    # [[预计开始播放时间, 预计结束播放时间, 小写句子], ...] 用于防自唤醒
         self.wakeup = asyncio.Event()
         self.task = asyncio.create_task(self._run())
 
@@ -121,10 +122,22 @@ class Player:
         self.sent += len(self.buffer)
         self.buffer.clear()
         self.marks.clear()
+        self._spoken.clear()
 
     def playing_recently(self, seconds):
         """还在放，或者放完不到 seconds 秒"""
         return bool(self.buffer) or self.clock() < self.play_end + seconds
+
+    def recently_said(self, word, tail=1.5):
+        """音箱自己正在播放或刚放完（tail 秒内）的句子里是否包含 word（防念出唤醒词自打断）。"""
+        needle = (word or "").strip().lower()
+        if not needle or not self.playing_recently(tail):
+            return False
+        now = self.clock()
+        return any(
+            needle in text and start - 0.5 <= now <= end + tail
+            for start, end, text in self._spoken
+        )
 
     def busy(self):
         """还有没发的，或者发出去的还没放完"""
@@ -148,9 +161,18 @@ class Player:
             if self.play_end and GAP_NOTE[0] < gap < GAP_NOTE[1]:
                 self.note(f"音箱空了 {gap:.2f} 秒（上一段放完，下一段还没到）")
             while self.marks and self.marks[0][0] <= self.sent:
-                self.note(f"开始放：{self.marks.pop(0)[1]}（约 {max(0.0, self.play_end - now):.2f} 秒后出声）")
+                sentence = str(self.marks.pop(0)[1] or "")
+                self.note(f"开始放：{sentence[:20]}（约 {max(0.0, self.play_end - now):.2f} 秒后出声）")
+                clean = sentence.strip().lower()
+                if clean:
+                    play_start = max(now, self.play_end)
+                    self._spoken.append([play_start, play_start, clean])
+                    if len(self._spoken) > 20:
+                        del self._spoken[:-20]
             self.sent += len(chunk)
             self.play_end = max(now, self.play_end) + len(chunk) / self.bytes_per_second
+            if self._spoken:
+                self._spoken[-1][1] = self.play_end
             try:
                 await self.link.play(chunk)
             except Exception as e:
@@ -162,7 +184,7 @@ class Player:
 
 class SpeakerDevice:
     def __init__(self, link, ws_server, device_id, address, wake_word, note=lambda text: None,
-                 clock=time.monotonic):
+                 clock=time.monotonic, echo_tail=ECHO_TAIL, playback_wait=PLAYBACK_WAIT):
         self.link = link
         self.ws_server = ws_server
         self.device_id = device_id
@@ -170,6 +192,9 @@ class SpeakerDevice:
         self.wake_word = wake_word
         self.note = note
         self.clock = clock
+        self.echo_tail = echo_tail
+        self.playback_wait = playback_wait
+        self.wait_limit = playback_wait
         self.state = "idle"
         self.listen_since = 0.0
         self.think_since = 0.0
@@ -265,9 +290,9 @@ class SpeakerDevice:
             except Exception as e:
                 logger.bind(tag=TAG).warning(f"让音箱停止播放失败：{type(e).__name__} {e}")
 
-    async def start_listening(self, expect_playback=True):
+    async def start_listening(self, expect_playback=True, playback_seconds=0.0):
         """唤醒以后：连后端、发 listen start。expect_playback：刚让音箱回了"在"，
-        要等录音里出现它、放完、回声过去（ECHO_TAIL）才开始发麦克风"""
+        要等录音里出现它、放完、回声过去（echo_tail）才开始发麦克风"""
         from core.gateway.xiaoai import audio_bridge
 
         await audio_bridge.get_bridge().on_speaker_busy(self.device_id)
@@ -285,31 +310,40 @@ class SpeakerDevice:
         self.listen_since = self.clock()
         self.listen_mark = self.heard
         self.waiting_playback = expect_playback
+        self.wait_limit = (
+            min(self.playback_wait, max(0.4, float(playback_seconds) + 0.35))
+            if playback_seconds > 0
+            else self.playback_wait
+        )
         self.mic_open = False
         self.note("开始听")
 
     def on_mic(self, pcm, playing=False):
         """pcm：麦克风（单声道）；playing：这段录音里音箱在出声（protocol.playback_active）"""
-        self.heard += len(pcm) / (2 * MIC_RATE)
+        if pcm:
+            self.heard += len(pcm) / (2 * MIC_RATE)
         if playing:
             self.last_playback = self.heard
             self.waiting_playback = False
         if self.state != "listening" or not self.connected():
             return
         if self.mic_open:
-            self.mic += pcm
-            self._send_frames()
+            if pcm:
+                self.mic += pcm
+                self._send_frames()
             return
         if self.waiting_playback:
-            if self.heard - self.listen_mark < PLAYBACK_WAIT:
+            if self.heard - self.listen_mark < self.wait_limit:
                 return
             self.waiting_playback = False
-        if self.heard - self.last_playback < ECHO_TAIL:
+        if self.heard - self.last_playback < self.echo_tail:
             return
         self.mic_open = True  # 开了就一直发到这次听完：中途不再看音箱有没有出声
+        self.listen_since = self.clock()
         self.note("开始把麦克风发给后端")
-        self.mic += pcm
-        self._send_frames()
+        if pcm:
+            self.mic += pcm
+            self._send_frames()
 
     def _send_frames(self):
         while len(self.mic) >= FRAME_BYTES:
@@ -349,7 +383,7 @@ class SpeakerDevice:
             if self._drop_tts:
                 return
             self.note(f"后端说：{data.get('text')}")
-            self.player.mark(str(data.get("text") or "")[:20])
+            self.player.mark(str(data.get("text") or ""))
         elif kind == "tts" and state == "stop":
             if self._drop_tts:
                 return

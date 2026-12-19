@@ -575,6 +575,109 @@ class AudioBridgeTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(calls[-1], "start_udp_audio")
             await mgr.stop("xiaoai-192.168.31.41")
 
+    async def test_self_wake_guard_and_aec_dc_passthrough(self):
+        import json
+        import numpy as np
+        from core.gateway.xiaoai.device import SpeakerDevice
+        from core.gateway.xiaoai.protocol import EchoCanceller, mic_mono
+        from core.gateway.xiaoai.server import XiaoaiServer
+
+        # 1. ch3 停放后停留恒定直流偏置 -256 时，EchoCanceller 应直接透传且不残留尾音缓存
+        aec = EchoCanceller()
+        mic = np.arange(1024, dtype="<i2")
+        dc_ref = np.full(1024, -256, dtype="<i2")
+        raw_dc = np.stack([mic, mic, mic, dc_ref], axis=1).astype("<i2").tobytes()
+        pcm_dc = mic_mono(raw_dc)
+        self.assertEqual(aec.cancel_raw(raw_dc, pcm_dc), pcm_dc)
+        self.assertEqual(len(aec.mic_buf), 0)
+
+        # 2. Player.recently_said 保留完整句子（超过 20 字）并在播放及尾音窗口内命中自喊唤醒词
+        now = [100.0]
+        link = SimpleNamespace(call=mock.AsyncMock(), play=mock.AsyncMock(), stop_play=mock.AsyncMock())
+        dev = SpeakerDevice(link, SimpleNamespace(), "xiaoai-1", "192.168.31.41", "豆包", clock=lambda: now[0])
+        dev.player.clock = lambda: now[0]
+        try:
+            long_text = "我是字节跳动自主研发训练的人工智能豆包哦"
+            await dev._from_server(json.dumps({"type": "tts", "state": "start"}))
+            await dev._from_server(json.dumps({"type": "tts", "state": "sentence_start", "text": long_text}))
+            dev.player.add(b"\x01\x00" * 2400)  # 0.1s at 24kHz
+            await asyncio.sleep(0.05)
+
+            self.assertTrue(dev.player.recently_said("豆包"))
+            self.assertFalse(dev.player.recently_said("宗主"))
+
+            # 超过尾音窗口后不再拦截正常用户唤醒
+            now[0] = 105.0
+            self.assertFalse(dev.player.recently_said("豆包"))
+
+            # 3. XiaoaiServer._woken：音箱自己刚念出"豆包"时忽略自唤醒，但正常打断词与未念出的唤醒词仍生效
+            now[0] = 100.05
+            srv = XiaoaiServer({}, SimpleNamespace())
+            srv.stop_words = {"停停停"}
+            srv._reply = mock.AsyncMock()
+            srv._stop_only = mock.AsyncMock()
+            notes = []
+            with mock.patch("core.gateway.xiaoai.server.status.note_wake") as note_wake:
+                srv._woken(link, None, "豆包", note=notes.append, device=dev)
+                await asyncio.sleep(0)
+                self.assertTrue(any("忽略自唤醒" in n for n in notes))
+                srv._reply.assert_not_called()
+                note_wake.assert_not_called()
+
+                # 换喊未出现在播放句子里的其他呼名，应正常触发唤醒
+                srv._woken(link, None, "宗主", note=notes.append, device=dev)
+                await asyncio.sleep(0)
+                self.assertEqual(srv._reply.call_count, 1)
+
+                # 打断词在播放期间仍可正常打断
+                srv._woken(link, None, "停停停", note=notes.append, device=dev)
+                await asyncio.sleep(0)
+                self.assertEqual(srv._stop_only.call_count, 1)
+        finally:
+            await dev.close()
+
+    async def test_fast_mic_open_after_wake_reply_and_smooth_trim(self):
+        import numpy as np
+        from core.gateway.xiaoai import prompts
+        from core.gateway.xiaoai.device import SpeakerDevice, VirtualSocket
+
+        # 1. prompts.trim 对过渡边距做平滑淡入淡出，同时不破坏核心语音段
+        rate = 24000
+        lead_noise = np.full(rate * 40 // 1000, 120, dtype="<i2")
+        core = np.tile(np.array([6000, -6000], dtype="<i2"), rate * 50 // 2000)
+        tail_noise = np.full(rate * 40 // 1000, -120, dtype="<i2")
+        trimmed = prompts.trim((np.concatenate([lead_noise, core, tail_noise])).tobytes(), rate)
+        out = np.frombuffer(trimmed, dtype="<i2")
+        self.assertEqual(abs(int(out[0])), 0)
+        self.assertEqual(abs(int(out[-1])), 0)
+        self.assertIn(core.tobytes(), trimmed)
+
+        # 2. echo_tail=0.15 与 playback_seconds 上限让"在"刚说完即迅速开麦并刷新监听超时起点
+        now = [10.0]
+        link = SimpleNamespace(call=mock.AsyncMock(), play=mock.AsyncMock(), stop_play=mock.AsyncMock())
+        dev = SpeakerDevice(link, SimpleNamespace(), "xiaoai-1", "192.168.31.41", "豆包",
+                            clock=lambda: now[0], echo_tail=0.15)
+        sent = []
+        try:
+            dev.socket = VirtualSocket({}, "192.168.31.41", mock.AsyncMock(), lambda: None)
+            dev.socket.put = sent.append
+            dev.handler = SimpleNamespace(session_id="sid-1", sample_rate=24000, close=mock.AsyncMock())
+            dev.connect = mock.AsyncMock(return_value=True)
+
+            await dev.start_listening(expect_playback=True, playback_seconds=0.3)
+            self.assertAlmostEqual(dev.wait_limit, 0.65)
+            now[0] = 10.6
+            # "在"出声后仅需 0.15s 回声尾窗即可开麦，不吞掉紧接着说的前半句
+            dev.on_mic(b"\x01\x00" * 960, playing=True)   # 0.06s
+            dev.on_mic(b"\x01\x00" * 960, playing=False)  # +0.06s (< 0.15s)
+            self.assertFalse(dev.mic_open)
+            dev.on_mic(b"\x01\x00" * 1920, playing=False) # +0.12s (累计 0.18s >= 0.15s)
+            self.assertTrue(dev.mic_open)
+            self.assertEqual(dev.listen_since, 10.6)
+            self.assertTrue(any(isinstance(m, bytes) for m in sent))
+        finally:
+            await dev.close()
+
 
 if __name__ == "__main__":
     unittest.main()
